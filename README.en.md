@@ -1,254 +1,115 @@
-<div align="center">
+# DeepDive · Skydive for DeepSeek
 
-# DEEPDIVE
+Give a DeepSeek Harness (DSH) agent **eyes on the screen and its own mouse and keyboard**: watch in real time, act while you talk, stop at any moment.
 
-### Watch an AI play games — live.
+[中文](README.md) · [Architecture](docs/architecture.md) · [Skydive parity](docs/skydive-parity.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
 
-A **self-hosted, model-agnostic** Skydive-style spectator studio: frames in, actions out,
-and a web page where everyone can watch the AI play step by step.
+## Why
 
-[![CI](https://github.com/neonigeroption/deepdive/actions/workflows/ci.yml/badge.svg)](https://github.com/neonigeroption/deepdive/actions)
-[![License: MIT](https://img.shields.io/badge/license-MIT-3ddc84.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-58a6ff.svg)](https://www.python.org/)
-[![Stars](https://img.shields.io/github/stars/neonigeroption/deepdive.svg?style=flat)](https://github.com/neonigeroption/deepdive/stargazers)
+Skydive is the computer-use agent inside the ChatGPT desktop app: it watches the screen, works while you speak, and stops the moment you press **Stop**.
+DeepDive brings the same capability to DeepSeek Harness — **isomorphic in behaviour, independent in code**.
 
-<img src="assets/demo.gif" width="420" alt="DeepDive's offline bot playing Snake">
+Everything here is original work: no Skydive / `openai-skydive` code, protocol, interface or naming (`computer.press`, `send_result` and friends do not appear).
 
-<sub>That GIF is a real recording (`deepdive demo`, offline bot, 260 steps, score 14) — not an animation.</sub>
+## Features
 
-<p><img src="assets/demo-vlm.gif" width="300" alt="A vision model playing Snake through DeepDive's DSH allowance"></p>
-<sub>And this one is <code>gemini-4-argon</code> via the DeepSeek Harness allowance: 22 steps, 2 points.</sub>
+- **A resident native host** — one small C# program: Win32 `BitBlt` capture + `SendInput` input, ~26 KB, compiled by the `csc.exe` that ships with Windows. No SDK, no NuGet, no npm.
+- **`deepdive_look`** — see what the model sees: a JPEG (scaled to `max_width`) plus screen/image sizes, the `scale` factor, cursor position and the foreground window title.
+- **`deepdive_act`** — batch actions: `move` / `click` / `drag` / `scroll` / `type` / `key` / `wait`, up to 64 per call, with a `dry_run` validation pass.
+- **`deepdive_wait`** — wait for the UI to change without spending tokens: no JPEG re-encoding, only a 96-px-wide pixel diff.
+- **`deepdive_arm`** — two locks: nothing moves unless armed, arm carries a TTL (120 s by default), and **Ctrl+Alt+Q** disarms instantly.
+- **Automatic coordinate mapping** — the model reads image coordinates; the plugin converts them back to screen pixels with the latest look's `screen` and image size.
+- **`skip_if_unchanged`** — incremental looks: when nothing changed you get the text summary only.
+- **Zero third-party dependencies** — Node ESM, `node --test` built in, host links only assemblies that ship with Windows.
 
-[中文](README.md) · [Quickstart](#quickstart) · [Add your own game](#add-your-own-game) · [Bring your own agent](#bring-your-own-agent)
+## Quick start
 
-</div>
+```powershell
+node host/build.mjs                          # build the native host (first run also builds it, ~1 s)
+node bin/deepdive.mjs doctor                 # platform, csc, host startup, capture/coords/arm path
+node bin/deepdive.mjs install --profile desktop
+# restart DSH, then say: "look at my screen"
+```
 
----
+`install` does the two manual steps for you:
 
-## What is this
+```powershell
+dsh plugin --profile desktop add link:E:\path\to\deepdive-dsh
+# then add "dsh-deepdive" to dsh.profile.bundles in that profile's package.json
+```
 
-OpenAI's [Skydive](https://openai.com/index/meet-skydive/) is a computer-use agent inside the ChatGPT desktop
-app: it **watches your screen live**, you can **talk over it**, and it **starts acting before you finish speaking**.
-Its usage is shared with ChatGPT Work and Codex
-(see the [help page](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)).
+The C# host is compiled on first use: if `host/bin/DeepDiveHost.exe` is missing or older than `host/DeepDiveHost.cs`, the plugin compiles it synchronously (about 1 second). The binary is git-ignored.
 
-DeepDive keeps the same loop and puts a game in front of it:
+## Tools
 
-| | Skydive | DeepDive |
+| Tool | Arguments | Returns |
 | --- | --- | --- |
-| Input | your screen (live video) | **rendered frames** of a game, or structured state |
-| Output | mouse / keyboard actions | action keys (`up` `down` `left` `right` …) from a pluggable action space |
-| Brain | closed cloud model | **whatever you want**: any OpenAI-compatible vision endpoint, local Ollama, an offline bot, or your own agent |
-| Audience | just you | a **spectator studio**: live frame + thought stream + action log + score in one browser tab |
-| Recording | none | GIF / MP4 with `--record` |
-| Deployment | a desktop app | `pip install`, one command, runs locally |
+| `deepdive_look` | `monitor?` `region?` `max_width?` (1280) `quality?` (80) `skip_if_unchanged?` | text summary (look number, screen→image sizes, coordinate mapping, cursor in image coordinates, foreground window, changed?, elapsed) + one `image` attachment — text only when skipped |
+| `deepdive_act` | `actions[]` (image coordinates) `unit?` `"image"`\|`"screen"` `dry_run?` | `performed`, per-action result and readable errors (`not_armed` tells the model to arm first), cursor after the run, `armed`, elapsed |
+| `deepdive_wait` | `timeout_ms?` (8000) `interval_ms?` (120) `min_changed_percent?` (0.4) `region?` `monitor?` | changed?, waited ms, diff percent |
+| `deepdive_arm` | `armed?` (true) `ttl_ms?` (120000) | `armed` / `ttl_ms` / `hotkey` / ms left |
 
-**In one line**: `game frame → (vision LLM) → action → game`, plus a nice page that broadcasts it.
+Coordinate rule, with the two axes kept apart (`scaleX = screen.w / image.w`, `scaleY = screen.h / image.h`; the host's `scale` field is `scaleX`):
 
-## Quickstart
-
-```bash
-pip install "deepdive-studio[all]"
-
-deepdive demo                      # no key, no network: writes demo.gif
-deepdive play snake --brain vlm    # → http://127.0.0.1:8000
+```
+screen_x = screen.x + image_x × scaleX
+screen_y = screen.y + image_y × scaleY
 ```
 
-From source:
+The digest prints both formulas; the mapping belongs to the look it came from.
 
-```bash
-git clone https://github.com/neonigeroption/deepdive
-cd deepdive && pip install -e ".[all]"
-```
+## Safety
 
-`pillow` is the only hard dependency; FastAPI/uvicorn (studio), httpx (LLM calls) and imageio-ffmpeg (MP4)
-are optional extras. `deepdive demo --brain heuristic` runs on `pillow` alone.
-
-## The studio
-
-<img src="assets/studio.png" width="900" alt="DeepDive Studio UI">
-
-Left: the game frame the model sees (same bytes as `/api/frame.jpg`) and four HUD cards.
-Right: the model's `thought` and a live action log (step, action, reason, score, latency).
-Top: game, brain, model, LIVE pill, viewer count. Bottom: pick game/brain, start, stop.
-
-## Four brains
-
-| `--brain` | What the model gets | Needs a key | When to use |
-| --- | --- | --- | --- |
-| `heuristic` | nothing — local BFS / flood-fill / expectimax | ❌ | offline demo, baseline |
-| `vlm` | one JPEG frame (data URL) + text state | ✅ | actual "look at the screen and play" |
-| `text` | structured state + ASCII board | ✅ | cheap and fast; text-only models work |
-| `external` | nothing — **your agent** feeds actions over HTTP | ❌ | bring your own policy |
-
-```bash
-deepdive play snake --brain text --model deepseek-v4.1-flash
-deepdive play 2048 --brain heuristic --repeat           # auto-restart when it dies
-deepdive play snake --brain vlm --record run.mp4
-deepdive play snake --brain external                    # waits for POST /api/act
-```
-
-## Spend your DSH allowance
-
-On a machine with **DeepSeek Harness (DSH)** installed, `deepdive` picks up that allowance automatically:
-
-1. `$DSH_HOME/.credentials.yaml` → `refs.OPENCODE_GO_API_KEY`
-2. `$DSH_HOME/profiles/*/cordis.patch.yml` → the `opencode-go` `baseURL` (and `x-opencode-session`)
-3. a **vision-capable** model from that provider's catalogue (default `gemini-4-argon`)
-
-```bash
-deepdive doctor     # prints the resolved endpoint with the key masked
-```
-
-### Or any endpoint
-
-```bash
-export DEEPDIVE_API_BASE=https://api.openai.com/v1
-export DEEPDIVE_API_KEY=sk-...
-export DEEPDIVE_MODEL=gpt-4o-mini
-deepdive play snake --brain vlm
-
-deepdive play snake --brain vlm --base-url http://127.0.0.1:11434/v1 --model qwen2.5vl:7b
-```
-
-Order: explicit flags → `DEEPDIVE_*` → `OPENAI_*` → DSH allowance → local Ollama (`127.0.0.1:11434`).
-
-## Add your own game
-
-A game answers four questions: how to reset, how to advance, what the state is, what the frame looks like.
-
-```python
-from PIL import Image
-from deepdive.games import Game, register
-
-@register
-class Pong(Game):
-    id = "pong"
-    title = "Pong"
-    keys = ("up", "down")
-    default_action = "up"
-    prompt = "Keep the paddle under the ball. Actions: up, down. Answer with JSON."
-
-    def reset(self): ...
-    def apply(self, action: str): ...
-    def state(self) -> dict: return {"ball": [x, y], "paddle": [px, py]}
-    def text(self) -> str:    return f"ball=({x},{y}) paddle=({px},{py})"
-    def render(self):         return Image.new("RGB", (480, 320), (0, 0, 0))
-```
-
-```bash
-deepdive play pong --brain vlm
-```
-
-`snake.py` and `game2048.py` are the two reference implementations, and
-`examples/catch_game.py` is a minimal third one you do **not** have to install — pass it with `--plugin`:
-
-```bash
-deepdive demo catch --plugin examples/catch_game.py
-deepdive play catch --plugin examples/catch_game.py --brain vlm
-```
-
-## Bring your own agent
-
-```bash
-deepdive play snake --brain external
-```
-
-```python
-import httpx, time
-
-while True:
-    state = httpx.get("http://127.0.0.1:8000/api/state").json()
-    if state["done"]:
-        break
-    head, food = state["state"]["head"], state["state"]["food"]
-    action = "up" if food[1] < head[1] else "down"
-    httpx.post("http://127.0.0.1:8000/api/act", json={"action": action, "thought": "my agent"})
-    time.sleep(0.1)
-```
-
-## Broadcast it
-
-```bash
-deepdive play snake --brain vlm --host 0.0.0.0 --port 8000
-```
-
-One WebSocket (`/ws`) fans out `hello`, `frame`, `decision`, `status`, `done`, `error`, `saved`.
-Slow viewers are dropped rather than stalling the loop.
-
-## Record
-
-```bash
-deepdive demo --out demo.gif
-deepdive demo --out run.mp4 --stride 1
-deepdive play snake --record run.gif --tick 0.05
-```
-
-## Skydive bridge (optional)
-
-[`openai-skydive`](https://pypi.org/project/openai-skydive/)
-([kevinjosethomas/skydive](https://github.com/kevinjosethomas/skydive)) is an unofficial Skydive WebRTC client.
-DeepDive ships a bridge:
-
-```bash
-pip install openai-skydive
-uv run openai-skydive login
-deepdive skydive snake --steps 100
-```
-
-It streams `game.render()` as Skydive video and maps Skydive's `computer.press` commands
-(`w/a/s/d`, `up/down/left/right`) to game actions, reporting `succeeded`/`failed` back.
+| Layer | Behaviour |
+| --- | --- |
+| Armed only | An unarmed `act` is refused by the host with `kind: "not_armed"` |
+| Panic key | **Ctrl+Alt+Q** disarms at once (host thread polls every 50 ms, only while armed) |
+| TTL | 120 s by default (`ttl_ms` accepts 1000–3600000); every successful `act` renews it |
+| Expiry | The host disarms itself and emits `{"event":"disarmed","reason":"ttl"}`; the hotkey emits `reason: "hotkey"` |
+| Dry run | `deepdive_act {dry_run:true}` validates arguments and produces no input; allowed while unarmed |
+| Host-side check | Even if the plugin is bypassed, the host keeps its own `armed` flag and checks it on every non-dry `act` |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    G["Game: reset / apply / state / render"] -->|Observation| B["Brain: heuristic | vlm | text | external"]
-    B -->|action + thought + latency| L["Session loop"]
-    L --> G
-    L --> H["Hub (fan-out, history)"]
-    H -->|WebSocket /ws| U["Studio UI (browser)"]
-    L --> R["Recorder (GIF / MP4)"]
-    U -->|POST /api/start·stop·act| ST["Studio"]
-    ST --> L
+  M["model / DSH agent"] --> T["DSH tools<br/>lib/index.js<br/>look · act · wait · arm"]
+  T --> C["lib/coords.js<br/>image ↔ screen"]
+  T --> G["lib/guard.js<br/>arm / TTL state"]
+  T --> B["HostBridge<br/>lib/bridge.js<br/>NDJSON over stdio"]
+  B --> H["DeepDiveHost.exe<br/>BitBlt → JPEG<br/>SendInput input<br/>pixel diff · panic thread"]
+  H --> S["screen + mouse & keyboard"]
 ```
 
-## Why not just use X?
+Protocol field tables, both request lifecycles, the arm and bridge state machines and why `wait` samples at 96 px live in [docs/architecture.md](docs/architecture.md).
 
-A December 2026 scan of "AI plays a game while people watch" (stars are a snapshot):
+## FAQ (short)
 
-| Project | ★ | What it is | What is missing |
-| --- | ---: | --- | --- |
-| [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) | 44.7k | macOS voice + screen desktop agent | no pluggable game API, no spectator page |
-| [saadkamal/opensky](https://github.com/saadkamal/opensky) | 9.0k | cross-platform desktop agent | same |
-| [MineDojo/Voyager](https://github.com/MineDojo/Voyager) | 7.4k | Minecraft lifelong-learning agent | not a screen→action loop |
-| [fundotinc/joyride](https://github.com/fundotinc/joyride) | 974 | Android Skydive prototype | no spectator, no generic harness |
-| [ThinkFlowLab/openSkydive](https://github.com/ThinkFlowLab/openSkydive) | 417 | any-model desktop agent | desktop agent, not a game studio |
-| [OpenMOSS/MOSS-ZETA](https://github.com/OpenMOSS/MOSS-ZETA) | 130 | GTA V controller agent (8×H200) | hardware; livestreams on X |
-| [kevinjosethomas/skydive](https://github.com/kevinjosethomas/skydive) | 8 | unofficial Skydive client | chatgpt.com bound; no UI, no recording |
-| [badhope/melee](https://github.com/badhope/melee) | 3 | AI-game broadcast bus | no agent at all |
-| **DeepDive** | — | **local game ↔ any vision model ↔ live studio** | — |
-
-Nothing put all of it together — pluggable game API, model-agnostic frame loop, self-hosted spectator page,
-zero-key offline demo, recording, and a Skydive bridge. DeepDive does.
+- **Black or failed capture** — lock screen, UAC-elevated windows and the secure desktop are a different desktop; unlock and bring the window to the foreground. The same applies to input (UIPI).
+- **Non-ASCII paths** — fine: everything runs through `execFile` + UTF-8, no shell string building.
+- **Multiple monitors** — `monitor` (omitted or `-2` = primary, `-1` = whole virtual desktop, `>= 0` = `screens[i]` from `hello`) or `region: [x, y, w, h]` in screen pixels; `region` wins when both are given.
 
 ## Development
 
-```bash
-pip install -e ".[dev]"
-pytest -q
-deepdive list
+```powershell
+node --test test/                # unit tests (the integration test skips itself off Windows)
+node host/build.mjs --force      # force a rebuild after editing DeepDiveHost.cs
+node bin/deepdive.mjs --help     # CLI: doctor / look / act / wait / arm / disarm / bench / install
 ```
 
-## Roadmap
+Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (standalone CLI), `host/` (C# host + build script), `test/`, `docs/`. Plugin config keys: `ttlMs`, `exe`, `requestTimeoutMs`; `DEEPDIVE_HOST_LOG=0` mutes the host stderr echo. See [CONTRIBUTING.md](CONTRIBUTING.md) for adding tools and action types.
 
-- [ ] Pong / Tetris / Minesweeper (and a stress test of the game API)
-- [ ] Window capture input (`mss` / `dxcam`) + real mouse/keyboard injection
-- [ ] Viewer chat + OBS overlay
-- [ ] Multi-agent races with a leaderboard
-- [ ] `deepdive bench`: score and cost per point, heuristic vs VLMs
-- [ ] Unified `frames + actions + thoughts` event log per session
+## Known limitations
 
-## License
+- **Windows only**: the native host needs .NET Framework 4.x `csc.exe` and Win32.
+- **No recording or playback**: no GIF/MP4, no replay.
+- **No voice**: speech input is DSH's own business; DeepDive only looks and acts.
+- **Zero third-party npm packages**, and no assemblies beyond those Windows ships.
+- **Images are downscaled** to `max_width` (1280 default); read coordinates on the image, act through `scale`.
 
-[MIT](LICENSE). Skydive is a trademark of its owner; this project is not affiliated with OpenAI.
+## Links
+
+- OpenAI Skydive product page: [openai.com/index/meet-skydive](https://openai.com/index/meet-skydive/) (background only)
+- OpenAI Help Center: [Using Skydive on Mac and Windows](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) (background only)
+
+Field-level truth is [SPEC.md](SPEC.md). **This project has no affiliation with OpenAI**; Skydive is an OpenAI product name, mentioned here only for description.

@@ -1,304 +1,179 @@
-<div align="center">
+# DeepDive · DeepSeek 版 Skydive
 
-# DEEPDIVE
+给 DeepSeek Harness (DSH) 的 agent 装上**看见屏幕 + 自己的鼠标键盘**：实时看屏、边说边动、随时能停。
 
-### 看 AI 打游戏 · 直播
+[English](README.en.md) · [架构](docs/architecture.md) · [Skydive 功能对照](docs/skydive-parity.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
 
-一个**自托管**、**模型无关**的 Skydive 式观战工作室：把游戏画面喂给视觉模型，把它的动作打回游戏，
-再让所有人打开一个网页就能看它一步一步地玩。
+## 为什么
 
-[![CI](https://github.com/neonigeroption/deepdive/actions/workflows/ci.yml/badge.svg)](https://github.com/neonigeroption/deepdive/actions)
-[![License: MIT](https://img.shields.io/badge/license-MIT-3ddc84.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.10%2B-58a6ff.svg)](https://www.python.org/)
-[![Stars](https://img.shields.io/github/stars/neonigeroption/deepdive.svg?style=flat)](https://github.com/neonigeroption/deepdive/stargazers)
+Skydive 是 ChatGPT 桌面端里的电脑操作代理：实时看屏、边说边动、按 **Stop** 立刻停手。
+DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代码异构**。
 
-<img src="assets/demo.gif" width="420" alt="DeepDive 内置 bot 玩 Snake 的录屏">
+本仓库全部原创：不包含、不读取、也不依赖 Skydive / `openai-skydive` 的任何代码、协议、接口或命名（`computer.press`、`send_result` 这类一律没有）。
 
-<sub>上面的 GIF 不是动画：是 <code>deepdive demo</code> 真录下来的（离线 bot、260 步、14 分）。</sub>
+## 前置条件
 
-<p><img src="assets/demo-vlm.gif" width="300" alt="视觉模型通过 DeepDive 的 DSH 额度玩 Snake"></p>
-<sub>这个是视觉模型 <code>gemini-4-argon</code> 打的：22 步、2 分，走的是 DSH 里的那份额度（<code>deepdive demo --brain vlm</code> 录的）。</sub>
-
-[English](README.en.md) · [快速开始](#30-秒上手) · [接自己的游戏](#把你的游戏接进来) · [自己的 agent 来玩](#让自己的-agent-来玩)
-
-</div>
-
----
-
-## 这是什么
-
-OpenAI 的 [Skydive](https://openai.com/index/meet-skydive/) 是 ChatGPT 桌面端里的电脑操作代理：
-它**实时看屏幕**、你**说话就能打断**、它**在你说完之前就开始动手**。它的用量和 ChatGPT Work、Codex 共享
-（见[官方帮助页](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)）。
-
-DeepDive 把同一个回路搬出来，装进游戏里：
-
-| 环节 | Skydive | DeepDive |
-| --- | --- | --- |
-| 输入 | 你的屏幕（实时视频） | 游戏渲染的**逐帧画面**，或结构化状态 |
-| 输出 | 鼠标 / 键盘动作 | 动作键（`up` `down` `left` `right` …），随时可以换新的 action space |
-| 大脑 | 闭源云端模型 | **你自己定**：任何 OpenAI 兼容视觉端点、本地 Ollama、离线 bot、或者你写的 agent |
-| 观众 | 你一个人看 | 内置**观战台**：实时画面 + 思考流 + 动作日志 + 分数，一个浏览器标签页的事 |
-| 录制 | 无 | GIF / MP4，`--record` 一行搞定 |
-| 部署 | 桌面 App | `pip install` 之后本地跑，一条命令 |
-
-**一句话**：`game frame → (vision LLM) → action → game`，外加一个能直播这个循环的网页。
-
-## 30 秒上手
-
-```bash
-# 1. 装（含观战台、录制、LLM 客户端）
-pip install "deepdive-studio[all]"
-
-# 2. 零 key、零网络：直接录一段 demo
-deepdive demo                      # 生成 demo.gif，打印分数
-
-# 3. 让视觉模型来玩，在浏览器里看直播
-deepdive play snake --brain vlm    # → http://127.0.0.1:8000
-```
-
-也可以从源码装：
-
-```bash
-git clone https://github.com/neonigeroption/deepdive
-cd deepdive && pip install -e ".[all]"
-```
-
-> 只有 `pillow` 是硬依赖；`fastapi`/`uvicorn`（观战台）、`httpx`（LLM 客户端）、`imageio-ffmpeg`（MP4）是可选依赖。
-> `deepdive demo --brain heuristic` 只靠 `pillow` 就能跑。
-
-## 观战台长什么样
-
-<img src="assets/studio.png" width="900" alt="DeepDive Studio 界面">
-
-- **左**：游戏画面（`/api/frame.jpg` 的同一份帧，WebSocket 推送），下面四块 HUD：分数 / 步数 / 上一个动作 / 已运行时长
-- **右**：`🧠 思考`（模型返回的 `thought` 原文）+ `🎮 动作` 日志（步号、动作、理由、分数、延迟）
-- **顶**：当前游戏、大脑、模型、LIVE 状态、观众数
-- **底**：换游戏 / 换大脑 / 开始 / 停止
-
-## 四种大脑
-
-| `--brain` | 输入给模型的东西 | 要 key 吗 | 什么时候用 |
-| --- | --- | --- | --- |
-| `heuristic` | 只给本地算法（BFS / 洪水填充 / 期望最大） | ❌ | 离线 demo、基线对比、断网也能跑 |
-| `vlm` | 一帧截图（JPEG data URL）+ 文本状态摘要 | ✅ | 真正的"看画面打游戏" |
-| `text` | 结构化状态 + ASCII 棋盘 | ✅ | 便宜、快；纯文本模型也能玩 |
-| `external` | 什么都不给——**你的 agent** 通过 HTTP 喂动作 | ❌ | 想接自己的策略、脚本、另一个模型 |
-
-```bash
-deepdive play snake --brain text --model deepseek-v4.1-flash     # 用文字状态玩
-deepdive play 2048 --brain heuristic --repeat                    # 死了自动开下一局
-deepdive play snake --brain vlm --record run.mp4                 # 边看边录
-deepdive play snake --brain external                             # 等你的 agent 调 /api/act
-```
-
-## 直接花 DSH 里的额度
-
-装了 **DeepSeek Harness (DSH)** 的机器上，`deepdive` 会**自动**用你 DSH 里那份额度，不用再配 key：
-
-1. 读 `$DSH_HOME/.credentials.yaml` 里的 `refs.OPENCODE_GO_API_KEY`
-2. 读 `$DSH_HOME/profiles/*/cordis.patch.yml` 里 `opencode-go` 的 `baseURL`（以及 `x-opencode-session` 头）
-3. 从该 provider 的模型目录里挑一个**声明了 image 输入**的模型（默认 `gemini-4-argon`）
-
-```bash
-deepdive doctor
-# deepdive 0.1.0
-#   dsh home: C:\Users\you\.dsh (exists=True)
-#   credential refs: OPENCODE_GO_API_KEY
-#   dsh provider models: 31, vision: ['gemini-4-argon', 'glm-5.4', ...]
-#   DSH allowance: {"source": "dsh", "base_url": "https://opencode.ai/inference/go/openai/v1", "model": "gemini-4-argon", "api_key": "oc_sk_…(51 chars)"}
-```
-
-key 只以打码形式出现在 `describe()` 里，不会写进日志、不会发给 Git。
-
-### 不用 DSH 也行
-
-```bash
-# 任何 OpenAI 兼容的视觉端点
-export DEEPDIVE_API_BASE=https://api.openai.com/v1
-export DEEPDIVE_API_KEY=sk-...
-export DEEPDIVE_MODEL=gpt-4o-mini
-deepdive play snake --brain vlm
-
-# 本地 Ollama（会自动探测 127.0.0.1:11434）
-deepdive play snake --brain vlm --base-url http://127.0.0.1:11434/v1 --model qwen2.5vl:7b
-
-# 也可以只传参数，不设环境变量
-deepdive play snake --brain vlm --base-url http://localhost:8000/v1 --api-key local --model my-vlm
-```
-
-优先级：命令行参数 → `DEEPDIVE_*` 环境变量 → `OPENAI_*` 环境变量 → DSH 额度 → 本地 Ollama。
-
-## 把你的游戏接进来
-
-一个游戏只要回答四个问题：**怎么重开、怎么走一步、现在什么状态、这一帧长什么样**。
-
-```python
-from PIL import Image
-from deepdive.games import Game, register
-
-@register
-class Pong(Game):
-    id = "pong"
-    title = "Pong"
-    keys = ("up", "down")
-    default_action = "up"
-    prompt = "Keep the paddle under the ball. Actions: up, down. Answer with JSON."
-
-    def __init__(self, seed: int = 0, **kw):
-        super().__init__(seed)
-        self.reset()
-
-    def reset(self): ...
-    def apply(self, action: str): ...          # 走一步；不合法时自己兜底
-
-    def state(self) -> dict: return {"ball": [x, y], "paddle": [px, py], "score": self.score}
-    def text(self) -> str:    return f"ball=({x},{y}) paddle=({px},{py})"
-    def render(self):         return Image.new("RGB", (480, 320), (0, 0, 0))
-```
-
-自带的两个参考实现：`deepdive/games/snake.py`、`deepdive/games/game2048.py`。
-第三个极简例子在 `examples/catch_game.py`（接球），**不用装进包里**，用 `--plugin` 就能玩：
-
-```bash
-deepdive demo catch --plugin examples/catch_game.py        # 离线录一段
-deepdive play catch --plugin examples/catch_game.py --brain vlm
-```
-
-`state()` 会被送进 UI 和 `text` 大脑；`render()` 出来的就是帧（也会被 `/api/frame.jpg` 发出）。
-
-## 让自己的 agent 来玩
-
-`--brain external` 时，DeepDive 不自己出主意，等你在 `POST /api/act` 里塞动作：
-
-```bash
-deepdive play snake --brain external
-```
-
-```python
-import httpx, time
-
-while True:
-    state = httpx.get("http://127.0.0.1:8000/api/state").json()
-    if state["done"]:
-        break
-    head, food = state["state"]["head"], state["state"]["food"]
-    action = "up" if food[1] < head[1] else "down"     # 你的策略，随便写
-    httpx.post("http://127.0.0.1:8000/api/act", json={"action": action, "thought": "my agent"})
-    time.sleep(0.1)
-```
-
-`/api/state` 返回的就是那个 `Observation`：`text`、`state`、`frame`（=`/api/frame.jpg`）、`keys`、`step`、`score`。
-完整可运行版见 `examples/external_agent.py`。
-
-## 直播给别人看
-
-观战台就是普通 FastAPI，一个 WebSocket `/ws` 把所有事件推给每个浏览器标签页：
-
-```bash
-deepdive play snake --brain vlm --host 0.0.0.0 --port 8000
-# 然后用你的隧道/反代把 8000 暴露出去，观众数会显示在右上角
-```
-
-| 事件 | 内容 |
+| 项 | 要求 |
 | --- | --- |
-| `hello` | 当前游戏 / 大脑 / 模型 / 最近 40 条历史 |
-| `frame` | 一帧 JPEG（data URL）+ step + score |
-| `decision` | 动作、`thought`、延迟、token 用量、分数 |
-| `status` / `done` / `error` / `saved` | 会话状态、终局、报错、录屏落盘 |
+| 系统 | Windows 10 / 11（原生 host 只实现了 Windows 这一侧） |
+| Node | >= 20，ESM，零 npm 依赖 |
+| 编译器 | .NET Framework 4.x 的 `csc.exe`（Windows 自带，无需额外 SDK） |
+| DSH | >= 0.2.0-0，并且要有一个可用的 profile（示例用 `desktop`） |
 
-## 录制与回放
+## 特性
 
-```bash
-deepdive demo --out demo.gif                # 离线录（默认 200 步、宽度 440、每 2 帧取 1 帧）
-deepdive demo --out run.mp4 --stride 1      # MP4 需要 imageio-ffmpeg
-deepdive play snake --record run.gif --tick 0.05
+- **常驻原生 host** —— 一个 Win32 `BitBlt` 截图 + `SendInput` 键鼠的 C# 小程序，约 26 KB，用系统自带 `csc.exe` 编译，无 SDK、无 NuGet、无 npm 依赖。
+- **`deepdive_look`** —— 截图即所见：一次调用拿到屏幕 JPEG（缩到 `max_width` 内）+ 屏幕/图像尺寸、坐标换算 `scaleX`/`scaleY`、光标位置、前台窗口标题。
+- **`deepdive_act`** —— 批量动作：`move` / `click` / `drag` / `scroll` / `type` / `key` / `wait`，一次最多 64 条，带 `dry_run` 干跑校验。
+- **`deepdive_wait`** —— 等界面变化，省 token：不重新编码 JPEG，只按 96 px 宽采样做像素差分，变化够了就返回。
+- **`deepdive_arm`** —— 双保险：动作前必须 arm，arm 带 TTL（默认 120 s），全局急停键 **Ctrl+Alt+Q** 立即解除。
+- **图像坐标自动换算** —— 模型只读图上的坐标（`unit: "image"`），插件用最近一次 look 的 `screen` + 图像尺寸换回屏幕像素。
+- **`skip_if_unchanged`** —— 增量的截图：画面没变就只回文字摘要，不重复铺图像。
+- **零第三方依赖** —— Node ESM（`node --test` 自带测试），host 只链 Windows 自带的 .NET Framework 程序集。
+
+## 快速开始
+
+```powershell
+# 1. 编译原生 host（首次启动也会自动编译，约 1 秒）
+node host/build.mjs
+
+# 2. 自检：平台、csc、host 是否可启动、屏幕/坐标/arm 链路是否通
+node bin/deepdive.mjs doctor
+
+# 3. 装进 DSH 的 desktop profile
+node bin/deepdive.mjs install --profile desktop
+
+# 4. 重启 DSH，然后在对话里说一句：
+#    "看一下我的屏幕"
 ```
 
-GIF 会按真实帧间隔写 duration（每个 20–1000 ms），所以画面节奏就是当时真实的节奏。
+`install` 做两件事，和手动执行等价：
 
-## 桥接 ChatGPT Skydive（可选）
-
-[`openai-skydive`](https://pypi.org/project/openai-skydive/)（[kevinjosethomas/skydive](https://github.com/kevinjosethomas/skydive)）
-是第三方还原的 Skydive WebRTC 客户端。DeepDive 带了一层桥：
-
-```bash
-pip install openai-skydive
-uv run openai-skydive login          # 登录你的 ChatGPT 账号（一次）
-deepdive skydive snake --steps 100
+```powershell
+dsh plugin --profile desktop add link:E:\path\to\deepdive-dsh
+# 再把 "dsh-deepdive" 加进 $DSH_HOME/profiles/desktop/package.json 的 dsh.profile.bundles 数组
+# （$DSH_HOME 默认 ~/.dsh；`deepdive install` 已把这一步做成幂等的 JSON 追加）
 ```
 
-桥做的事：把 `game.render()` 的帧用 `VideoInput` 推成视频流，把 Skydive 发回来的
-`computer.press` 命令（`w/a/s/d` / `up/down/left/right`）映射成游戏动作，并回报 `succeeded/failed`。
-换句话说：**同一个游戏，既能让本地视觉模型玩，也能让 ChatGPT 的 Skydive 玩**。
+首次启动会编译 C# host：`host/bin/DeepDiveHost.exe` 缺失或比 `host/DeepDiveHost.cs` 旧时，插件会同步调用 `csc.exe` 编译一次（约 1 秒），产物被 git 忽略。
+
+## 工具一览
+
+| 工具 | 参数 | 返回（给模型看的） |
+| --- | --- | --- |
+| `deepdive_look` | `monitor?` `region?` `max_width?`(默认 1280) `quality?`(默认 80) `skip_if_unchanged?` | 文字摘要（look 序号、屏幕→图像尺寸、`scaleX`/`scaleY` 与两条换算公式、光标图上坐标、前台窗口、是否变化、耗时）+ 一张 `image` 附件（`skip_if_unchanged` 且未变时只有文字；`attachments` 服务缺席时改回一行临时文件路径） |
+| `deepdive_act` | `actions[]`（模型给 image 坐标）`unit?`=`"image"`\|`"screen"` `dry_run?` | `performed`、逐条成败与可读错误（`not_armed` 会提示先 `deepdive_arm`）、动作后光标（屏幕 + 图上坐标）、`armed`、耗时 |
+| `deepdive_wait` | `timeout_ms?`(默认 8000) `interval_ms?`(默认 120) `min_changed_percent?`(默认 0.4) `region?` `monitor?` | 是否变了、等了多久、变化百分比 |
+| `deepdive_arm` | `armed?`(默认 `true`) `ttl_ms?`(默认 120000) | `armed` / `ttl_ms` / `hotkey` / 剩余毫秒 |
+
+`deepdive_look` 的摘要里必带坐标换算，而且是两轴分开印的：
+
+```
+screen_x = screen.x + image_x × scaleX     scaleX = screen.w / image.w
+screen_y = screen.y + image_y × scaleY     scaleY = screen.h / image.h
+```
+
+（host 回的 `scale` 就是 `scaleX`；图像高度是取整过的，纵向比例另算才不会攒偏差。）截图、点击、拖拽全部走同一套映射，映射按 look 保存，换 region/窗口就重新看一次。
+
+## 一次典型对话
+
+| 谁 | 说了 / 做了什么 |
+| --- | --- |
+| 你 | 看一下我的屏幕 |
+| agent | `deepdive_look` → 拿到 JPEG 与 `scaleX`/`scaleY`，按图回答 |
+| 你 | 顺手把那个开关打开 |
+| agent | `deepdive_arm` → `deepdive_act {dry_run:true}` 校验 → `deepdive_act [{type:"click", x:412, y:236}]` |
+| agent | `deepdive_wait`（等界面变化）→ 再 `deepdive_look` 确认 |
+| 你 | 中途按一下 **Ctrl+Alt+Q** |
+| host | 状态置为未 arm 并推 `{"event":"disarmed","reason":"hotkey"}`，之后每个动作回 `not_armed` |
+
+## 安全模型
+
+| 关卡 | 行为 |
+| --- | --- |
+| arm 才动手 | 未 arm 时 host 直接回错 `kind: "not_armed"`（一条动作都不执行）；插件会提示先 `deepdive_arm` |
+| 全局急停 | **Ctrl+Alt+Q** 立即解除（host 热键线程 50 ms 轮询；只在 armed 时检测，不占全局键位） |
+| TTL | 默认 120 s（`ttl_ms` 可设 1000–3600000 ms）；**每次成功的 `act` 自动续期** |
+| 到期自动解除 | TTL 到期由 host 解除并推事件 `{"event":"disarmed","reason":"ttl"}`；热键解除 `reason: "hotkey"` |
+| 干跑校验 | `deepdive_act {dry_run:true}` 只校验参数结构、不产生任何输入；未 arm 也能跑 |
+| host 自己守门 | 就算插件被绕过，host 内部也记着 `armed`，非 `dry_run` 的 `act` 一律先查这一位 |
+
+干跑之外的每一层都是独立判据：插件层换算坐标，host 层查 arm，热键层随时可打断。
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    G["Game\nreset / apply / state / render"] -->|Observation: frame + state + text| B["Brain\nheuristic | vlm | text | external"]
-    B -->|action + thought + latency + usage| L["Session loop\n(tick, max_steps, on_frame)"]
-    L --> G
-    L --> H["Hub\n(fan-out, history, slow-viewer drop)"]
-    H -->|WebSocket /ws| U["观战台（浏览器）"]
-    L --> R["Recorder\nGIF / MP4"]
-    U -->|"POST /api/start·stop·act"| ST["Studio"]
-    ST --> L
+  M["模型 / DSH agent"] --> T["DSH 工具<br/>lib/index.js<br/>deepdive_look · act · wait · arm"]
+  T --> C["lib/coords.js<br/>图像坐标 ↔ 屏幕坐标"]
+  T --> G["lib/guard.js<br/>arm / TTL 状态"]
+  T --> B["HostBridge<br/>lib/bridge.js<br/>NDJSON over stdio"]
+  B --> H["DeepDiveHost.exe<br/>BitBlt 截图 → JPEG<br/>SendInput 键鼠<br/>像素差分 · 热键线程"]
+  H --> S["屏幕 + 键鼠"]
 ```
 
-- `deepdive/games/` — 插件：`base.py`（接口）、`snake.py`、`game2048.py`
-- `deepdive/brains/` — `heuristic.py`、`vlm.py`（含 text 模式）、`external.py`
-- `deepdive/session.py` — `Hub` + `Session`（唯一的主循环）
-- `deepdive/studio.py` — 当前会话管理（开始 / 停止 / 自动重开 / 录制）
-- `deepdive/server.py` + `deepdive/web/index.html` — 观战台
-- `deepdive/llm.py` — 端点解析（含 DSH 额度）
-- `deepdive/skydive_bridge.py` — Skydive 桥
+一句话链路：模型看 **look 摘要 + 图上坐标** → 插件把坐标换算成屏幕像素 → `act` 走 NDJSON 发给常驻 host → host 在「已 arm」的前提下 `SendInput` → 模型 `wait` 等界面变化，再 `look` 一眼确认。
 
-## 为什么还要再造一个？
+细节（协议字段表、两条请求的完整生命周期、arm 与 bridge 的状态机、为什么 `wait` 用 96 px 采样）见 [docs/architecture.md](docs/architecture.md)。
 
-2026-12 我们对"AI 打游戏 + 观众看"这个交叉点做过一轮扫描（star 数是当时快照）：
+## 常见问题
 
-| 项目 | ★ | 是什么 | 缺什么 |
-| --- | ---: | --- | --- |
-| [walidboulanouar/freefall](https://github.com/walidboulanouar/freefall) | 44.7k | macOS 语音 + 屏幕桌面代理 | 不玩可插拔游戏、无观战页 |
-| [saadkamal/opensky](https://github.com/saadkamal/opensky) | 9.0k | 三平台桌面代理（ChatGPT/Gemini Live/Ollama） | 同上 |
-| [MineDojo/Voyager](https://github.com/MineDojo/Voyager) | 7.4k | Minecraft LLM 终身学习 agent | 非屏幕 VLM 闭环，无观战 |
-| [fundotinc/joyride](https://github.com/fundotinc/joyride) | 974 | Android 上的 Skydive 原型 | 无观战、无通用游戏 harness |
-| [ThinkFlowLab/openSkydive](https://github.com/ThinkFlowLab/openSkydive) | 417 | 任意模型的三平台桌面代理 | 桌面代理本体，非游戏 |
-| [OpenMOSS/MOSS-ZETA](https://github.com/OpenMOSS/MOSS-ZETA) | 130 | GTA V 实时手柄 agent（8×H200） | 硬件门槛；直播在 X，非自托管 |
-| [kevinjosethomas/skydive](https://github.com/kevinjosethomas/skydive) | 8 | Skydive 的非官方 Python 客户端 | 绑死 chatgpt.com；无 UI、无录制、无本地模型 |
-| [badhope/melee](https://github.com/badhope/melee) | 3 | AI 游戏直播的广播层（SSE / replay / overlay） | 只有总线，没有 agent |
-| **DeepDive** | — | **本地游戏 ↔ 任意视觉模型 ↔ 实时观战台** | — |
+**截图全黑 / 抓不到（`kind: "capture_failed"`）**
+锁屏、UAC 提权窗口、安全桌面（登录界面、UAC 确认框）属于另一套桌面，`BitBlt` 抓不到内容。解锁到普通桌面、把要操作的窗口切回前台再 `deepdive_look`。同理，中权限（UIPI）进程的 `SendInput` 敲不进提权窗口。
 
-结论：**没有一个现成的开源项目把这几件事装在一起**——可插拔游戏 API、模型无关的屏幕闭环、
-自托管观战页、零 key 离线 demo、录制回放、以及 Skydive 协议桥。DeepDive 就是补这个空。
+**路径里有中文或空格行吗**
+行。构建与调用全程用 `execFile` + UTF‑8，不拼 shell 字符串，中文目录、带空格目录都按原样传给 `csc.exe`；只要 shell 里自己敲命令时加引号就行。
+
+**多屏怎么指定**
+`monitor`：省略或 `-2` = 主屏，`-1` = 虚拟桌面全屏，`>= 0` = `hello` 里 `screens[i]` 的第 i 块。只想看一小块就用 `region: [x, y, w, h]`（**屏幕像素**，会被裁剪进虚拟桌面，至少 8×8）；两者同时给时 `region` 优先。
+
+**动作没生效 / 报 `not_armed`**
+先 `deepdive_arm`（默认 120 s）。目标窗口要在前台；`type` 走 `SendInput` unicode，中文可直接输入，`\n` 会回车。
+
+**坐标点歪了**
+只用最近一次 `deepdive_look` 的图上坐标；换了 monitor / region / 窗口，`scaleX`/`scaleY` 和映射就变了 —— 重新看一眼再动。
 
 ## 开发
 
-```bash
-pip install -e ".[dev]"
-pytest -q                 # 40 个测试：规则、确定性、渲染、Hub、录制、HTTP、WebSocket、CLI
-deepdive list             # 列出游戏和大脑
+```powershell
+node --test test/                # 全部单测（Windows 上的集成测试会在非 Windows 平台自行跳过）
+node host/build.mjs --force      # 强制重编 host（改了 DeepDiveHost.cs 之后）
+node bin/deepdive.mjs --help     # CLI：doctor / look / act / wait / arm / disarm / bench / install / version
 ```
 
-- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
-- 设计说明：[docs/architecture.md](docs/architecture.md)
-- Skydive 笔记：[docs/skydive.md](docs/skydive.md)
+想加工具或加动作类型，看 [CONTRIBUTING.md](CONTRIBUTING.md)；数据通路与协议字段看 [docs/architecture.md](docs/architecture.md)。
 
-## 路线图
+插件 `apply(ctx, config)` 认三个可选键：`ttlMs`（插件侧 Guard 的默认 TTL，120000）、`exe`（直指 `DeepDiveHost.exe`，留空就现找现编）、`requestTimeoutMs`（桥接默认请求超时，20000）。host 的 stderr 默认回显到进程 stderr，`DEEPDIVE_HOST_LOG=0` 可以关掉；排障时 `node bin/deepdive.mjs doctor` 已经把 node 版本、host 路径/大小、`hello`、屏幕、光标、前台窗口、armed 与热键全打出来了。
 
-- [ ] 更多游戏：Pong / 俄罗斯方块 / 扫雷（顺便把"游戏 API 够不够用"测出来）
-- [ ] 真窗口采集：把任何本机窗口当帧源（`mss` / `dxcam`），加键鼠注入
-- [ ] 观众聊天与弹幕叠加层（OBS overlay）
-- [ ] 多 agent 同台对战 + 排行榜
-- [ ] `deepdive bench`：同一游戏里比 heuristic / 不同 VLM 的分数与每分花费
-- [ ] 把每次 session 落成统一的 `frames + actions + thoughts` 事件日志（可复现、可评测）
+仓库结构：
 
-## Star
+```
+package.json                dsh 插件清单（dsh.bundle.patch → cordis.patch.yml）
+cordis.patch.yml            进 profile 名单的那一行
+lib/index.js                DSH 插件：4 个工具 + systemPrompt 引导段
+lib/bridge.js               插件 ↔ host 的 NDJSON RPC 客户端
+lib/coords.js               图像 ↔ 屏幕坐标换算（纯函数）
+lib/guard.js                arm / TTL 状态（纯函数）
+lib/pathing.js              定位 host、缺失时触发编译
+bin/deepdive.mjs            独立 CLI（doctor/look/act/wait/arm/disarm/bench/install）
+host/DeepDiveHost.cs        C# 常驻 host
+host/build.mjs              csc 编译脚本
+host/bin/DeepDiveHost.exe   编译产物（git 忽略）
+test/*.test.mjs             node --test
+docs/                       架构与 Skydive 功能对照
+```
 
-如果这个项目让你看得开心，给个 ⭐ —— 也欢迎把你自己接的游戏、跑分、录屏发到
-[Discussions](https://github.com/neonigeroption/deepdive/discussions) 或 PR 进来。
+## Known limitations
 
-## 许可
+- **Windows only**：native host 依赖 .NET Framework 4.x 的 `csc.exe` 与 Win32 API。
+- **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
+- **不接语音**：说话这件事交给 DSH 自己的语音输入，DeepDive 只负责看与动。
+- **零第三方依赖**：不引任何 npm 包，也不引任何非 Windows 自带的程序集。
+- **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。
 
-[MIT](LICENSE) · 内置游戏与渲染代码均为原创；Skydive 是其各自权利人的商标，本项目与 OpenAI 无关。
+## 相关链接
+
+- OpenAI Skydive 公开介绍页：[openai.com/index/meet-skydive](https://openai.com/index/meet-skydive/)（仅作背景引用）
+- OpenAI 帮助页：[Using Skydive on Mac and Windows](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)（仅作背景引用）
+
+参数、字段、授权语义全部以 [SPEC.md](SPEC.md) 为准。**本项目与 OpenAI 无任何关联**，Skydive 是 OpenAI 的产品名，这里只在描述里提及。

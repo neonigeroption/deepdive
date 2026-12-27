@@ -1,17 +1,30 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-build/
-dist/
-.venv/
-.venv*/
-.env
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-*.mp4
-*.webm
+# 构建产物：host 由 host/build.mjs 用系统 csc.exe 现编，不入库
+host/bin/
+
+# 依赖（本项目零 npm 依赖，这里只是防手滑装进去的）
+node_modules/
+
+# 日志
 *.log
-!assets/*.gif
-!assets/*.png
-!assets/*.mp4
+logs/
+
+# 覆盖率与测试临时文件
+coverage/
+.nyc_output/
+*.tmp
+*.tmp.json
+test/.tmp/
+test/tmp/
+test/**/__tmp__/
+deepdive-*.json
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# 本机环境
+.env
+.env.local

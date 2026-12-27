@@ -2,31 +2,71 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  # 插件层是纯 Node：在任何平台上都该跑通。
+  # Windows 专用的一支（真 host 集成测试）会自己跳过。
+  unit:
+    name: unit (node ${{ matrix.node }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        os: [ubuntu-latest]
+        node: [20, 22]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - uses: actions/setup-node@v4
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install websockets imageio-ffmpeg
+          node-version: ${{ matrix.node }}
+
       - name: Test
-        run: pytest -q
-      - name: Smoke test the CLI
+        run: node scripts/test.mjs
+
+  # 原生 host 只能在这里编：host/build.mjs 需要 Windows 自带的 csc.exe。
+  windows:
+    name: windows (node 20)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build native host
+        run: node host/build.mjs
+
+      - name: Report host build
+        shell: pwsh
         run: |
-          deepdive list
-          deepdive demo --steps 20 --out /tmp/smoke.gif
-          test -s /tmp/smoke.gif
+          if (-not (Test-Path host/bin/DeepDiveHost.exe)) {
+            Write-Error "host/bin/DeepDiveHost.exe was not produced"
+            exit 1
+          }
+          $kb = [math]::Round((Get-Item host/bin/DeepDiveHost.exe).Length / 1024)
+          Write-Host "DeepDiveHost.exe: $kb KB"
+
+      - name: Test
+        run: node scripts/test.mjs
+
+      # doctor 会真的去抓一次屏幕。无交互会话的 runner 抓不到（capture_failed），
+      # 那是环境性质而不是代码问题 —— 所以只要求它「不炸」，失败不判红。
+      - name: Doctor (capture may be unavailable headless)
+        continue-on-error: true
+        run: node bin/deepdive.mjs doctor
+
+      # CLI 外壳本身必须在没有桌面会话时也能起来。
+      - name: CLI help does not crash
+        run: node bin/deepdive.mjs --help

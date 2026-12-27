@@ -1,31 +1,91 @@
-name: 🐛 Bug report
-description: Something broke — a game, a brain, the studio, or a recording.
+name: 问题报告 (Bug report)
+description: DeepDive 的插件、CLI 或原生 host 出了错 —— 截图、坐标、动作、arm 状态、安装流程都算
 title: "[bug] "
-labels: ["bug"]
 body:
-  - type: textarea
-    id: what
+  - type: markdown
     attributes:
-      label: What happened?
-      description: Command, what you expected, what you got. Paste stderr if there is any.
+      value: |
+        贴日志前先扫一遍：**不要贴屏幕截图原图**（可能含隐私），只要摘要行和 `kind`。
+        `doctor` 的输出通常已经足够定位。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 一句话说明现象（例如「look 回 capture_failed」「click 点在偏了 200 px 的位置」）。
+      placeholder: 例如：deepdive_look 返回 capture_failed，桌面正常解锁。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤
+      description: 能照着重来一遍的最小步骤；最好带上确切的工具调用与参数。
       placeholder: |
-        deepdive play snake --brain vlm
-        Expected: stream in the browser
-        Got: ...
+        1. node bin/deepdive.mjs doctor
+        2. 在对话里说「看一下我的屏幕」
+        3. 观察返回：...
+      render: markdown
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      description: 你本来期待什么，实际拿到什么。
     validations:
       required: true
   - type: textarea
     id: doctor
     attributes:
-      label: `deepdive doctor` output
-      description: Key is masked automatically — paste it as is.
+      label: doctor 输出
+      description: 运行 `node bin/deepdive.mjs doctor` 并贴关键几行（工具可用性、host 能否启动、截图/坐标/arm 结果）。
       render: text
+    validations:
+      required: false
   - type: input
-    id: version
+    id: error-kind
     attributes:
-      label: deepdive version / commit
+      label: 错误 kind
+      description: 报错里的 `kind` 字段，例如 not_armed / bad_args / capture_failed / sendinput_failed。
+      placeholder: not_armed
+    validations:
+      required: false
   - type: input
-    id: os
+    id: windows
     attributes:
-      label: OS + Python
-      placeholder: Windows 11, Python 3.11.9
+      label: Windows 版本
+      description: 例如 Windows 11 23H2 (22631)。
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node 版本
+      description: 运行 `node --version`。
+      placeholder: v20.11.0
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本与 profile
+      description: DSH 的版本号，以及安装到的 profile（如 desktop）。
+      placeholder: 0.2.x / desktop
+    validations:
+      required: false
+  - type: input
+    id: monitor-setup
+    attributes:
+      label: 显示器与缩放
+      description: 几块屏、各自分辨率与 DPI 缩放（坐标问题必填）。
+      placeholder: 双屏 2560x1440@150% + 1920x1080@100%
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其它
+      description: 触发时机（是否刚好在 arm 期间、是否刚按过 Ctrl+Alt+Q）、最近改过什么。
+    validations:
+      required: false

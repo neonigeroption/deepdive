@@ -1,34 +1,61 @@
-name: ✨ Feature / new game / new brain
-description: A game plugin, a brain, a studio feature, a recording format…
-title: "[feat] "
-labels: ["enhancement"]
+name: 功能建议 (Feature request)
+description: 想要新的工具、新的动作类型、新的 host 能力，或对坐标 / arm / 提示词行为的改进
+title: "[feature] "
 body:
   - type: markdown
     attributes:
       value: |
-        Games are `deepdive.games.Game` subclasses; brains are `deepdive.brains.base.Brain` subclasses.
-        If you already wrote one, a PR is even better than an issue.
+        先说清**想让 agent 多会做什么**，再说实现思路 —— 前者是需求，后者是建议，别互相盖住。
+        提之前扫一眼仓库里的 `docs/skydive-parity.md` 与 README 的 Known limitations：
+        录屏 / 回放、语音、非 Windows 平台是**有意留白**的三项。
   - type: textarea
-    id: what
+    id: problem
     attributes:
-      label: What should it do?
+      label: 现在做不到什么
+      description: 描述实际卡住你的场景，不要先给方案。
+      placeholder: 例如：窗口滚动之后要等很久才敢动手，希望知道「动完之后界面什么时候稳定」。
     validations:
       required: true
   - type: textarea
-    id: how
+    id: proposal
     attributes:
-      label: Sketch
-      description: Which game / brain / endpoint, what the prompt says, what the reward is.
-      render: python
+      label: 建议的能力
+      description: |
+        给到能落地的粒度：
+        - 新工具 → 名字、参数、返回里必须有什么
+        - 新 action 类型 → `type` 名与字段（屏幕像素）
+        - 行为改动 → 改哪个阶段（look / act / wait / arm / 提示词）
+      render: markdown
+    validations:
+      required: true
   - type: dropdown
-    id: kind
+    id: area
     attributes:
-      label: Kind
+      label: 涉及哪一层
       options:
-        - new game plugin
-        - new brain / model backend
-        - studio UI
-        - recording / replay
-        - Skydive bridge
-        - docs
-        - other
+        - 工具层（lib/index.js：新工具或参数）
+        - 动作类型（host DoAction + SPEC 表）
+        - 坐标换算（lib/coords.js）
+        - arm / TTL / 急停（lib/guard.js 或 host 护栏）
+        - 原生 host（截图、输入、像素差分）
+        - CLI / 安装流程（bin/deepdive.mjs）
+        - 文档
+        - 其它
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 你试过的替代做法
+      description: 现在用现有工具怎么凑合？为什么不够？
+      render: markdown
+    validations:
+      required: false
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: 约束自查（都看过再勾）
+      options:
+        - label: 不引入第三方 npm 依赖（本项目零依赖）
+        - label: 不依赖 Skydive / openai-skydive 的代码、协议或接口名
+        - label: 若涉及协议字段，愿意同时补 SPEC.md 的对应表
