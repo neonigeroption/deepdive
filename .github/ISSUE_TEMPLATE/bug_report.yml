@@ -1,0 +1,31 @@
+name: 🐛 Bug report
+description: Something broke — a game, a brain, the studio, or a recording.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Command, what you expected, what you got. Paste stderr if there is any.
+      placeholder: |
+        deepdive play snake --brain vlm
+        Expected: stream in the browser
+        Got: ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: `deepdive doctor` output
+      description: Key is masked automatically — paste it as is.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: deepdive version / commit
+  - type: input
+    id: os
+    attributes:
+      label: OS + Python
+      placeholder: Windows 11, Python 3.11.9

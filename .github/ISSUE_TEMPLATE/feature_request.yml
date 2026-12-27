@@ -1,0 +1,34 @@
+name: ✨ Feature / new game / new brain
+description: A game plugin, a brain, a studio feature, a recording format…
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Games are `deepdive.games.Game` subclasses; brains are `deepdive.brains.base.Brain` subclasses.
+        If you already wrote one, a PR is even better than an issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What should it do?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: Sketch
+      description: Which game / brain / endpoint, what the prompt says, what the reward is.
+      render: python
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - new game plugin
+        - new brain / model backend
+        - studio UI
+        - recording / replay
+        - Skydive bridge
+        - docs
+        - other
