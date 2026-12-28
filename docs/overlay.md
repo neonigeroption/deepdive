@@ -380,7 +380,7 @@ exe 是 `winexe`，控制台输出先 `AttachConsole(-1)` 再写 `Console.Out`�
 | 转录来源 | 循环里累计的步骤流水：每步 `思考: <thought≤140>`，每个动作后 `→ <结果≤110>`（失败也记：`→ 动作 X 失败: …`） |
 | 行数与生命周期 | FIFO 保留最近 **200 行**（`TRANSCRIPT_MAX_LINES`）；`StartTask` 开始新任务时清空并收起，`DismissOutput` 也清空 |
 | 跑完之后 | `finally` 里 `_hasOutput = true`、阶段 = 停止 ? idle : 结束阶段（完成 ✓ / 出错 ⚠）；输出卡**一直留着**，直到点 `×` 或下一次任务开始 |
-| 惯性 | 运行中状态行每帧重画（微光），展开时转录卡跟着刷新 |
+| 重绘 | 运行中状态行由 30 Hz 定时器每帧重画（微光要动）；展开时转录卡每加一行就整卡重画 |
 
 ## 13. Esc 的层级（0.6.0）
 
@@ -430,7 +430,7 @@ exe 是 `winexe`，控制台输出先 `AttachConsole(-1)` 再写 `Console.Out`�
   0.12 s 缓出让柱子跟不上极短的爆音。底边辉光是 3 层半透明圆角矩形的近似，不是真模糊。
 - **转录只有一屏**：转录卡 ≤230 DIP，先算装得下几行再画最后那几行（无滚动条）；200 行是 FIFO 上限；
   点 `×` 或开新任务即清空，不落盘也没有历史回看。
-- **Esc 要面板有焦点**：Esc 走 `ProcessCmdKey`，焦点在别的窗口时收到不到；那时用全局的 **Ctrl+Alt+Esc** / **Ctrl+Alt+Q**。
+- **Esc 要面板有焦点**：Esc 走 `ProcessCmdKey`，焦点在别的窗口时收不到；那时用全局的 **Ctrl+Alt+Esc** / **Ctrl+Alt+Q**。
 - **`--voice` 是 exe 自己的 flag**：`deepdive overlay` 包装命令只转发 `--model` / `--hotkey` / `--max-width` / `--check`，
   要 `--voice` 就直接起 `.\overlay\bin\DeepDiveOverlay.exe --voice`。
 - **信息动作只回灌一轮**：`上一步结果: …` 只出现在紧接着的下一步（用过就置空）；两个动作本身不碰屏幕，
