@@ -5,8 +5,8 @@
 // Every command prints a compact human digest first, then the raw host payload.
 // Exit codes: 0 ok, 1 runtime failure, 2 usage error.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +22,15 @@ const USAGE = `DeepDive — 让 agent 看见屏幕、动的了鼠标键盘（Dee
 用法:
   deepdive <command> [options]
 
+人用的入口是 overlay（Skydive 手感）：Ctrl+Space 唤出屏幕顶部的小条，说完它就动手。
+其余命令是给 agent / 脚本用的编程接口（look/act/wait/arm）。
+
 命令:
+  overlay [options]                 悬浮条（Skydive 手感）: Ctrl+Space 唤出，打字/说话即开工
+      --model ID                    模型（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
+      --hotkey KEY                  唤出热键（默认 ctrl+space）
+      --max-width N                 截图最大宽度（默认 1280）
+      --check                       只打印解析后的配置 JSON（API key 打码），不开窗、不调模型
   doctor                            自检: node 版本、host exe 构建与 hello、屏幕、armed、热键
   look [options]                    截屏并打印摘要（--out 时把 JPEG 落盘）
       --max-width N                 图像最大宽度（像素，默认 1280）
@@ -60,7 +68,12 @@ const VERSION = (() => {
   }
 })();
 
-class UsageError extends Error {}
+class UsageError extends Error {
+  constructor(message, showUsage = true) {
+    super(message);
+    this.showUsage = showUsage;
+  }
+}
 
 // ---- small helpers ---------------------------------------------------------
 
@@ -69,10 +82,6 @@ function errText(error) {
   const kind = error.kind ? String(error.kind) : "";
   const message = String(error.message || error);
   return kind && !message.includes(kind) ? `${kind}: ${message}` : message;
-}
-
-function fmt(n) {
-  return typeof n === "number" && Number.isFinite(n) ? String(Math.round(n)) : String(n);
 }
 
 function fmtDec(n, digits = 1) {
@@ -174,7 +183,7 @@ async function withBridge(fn, requestTimeoutMs = 20000) {
     return await fn(bridge);
   } finally {
     try {
-      bridge.close();
+      await bridge.close();
     } catch {
       /* the host is already gone */
     }
@@ -233,7 +242,7 @@ async function cmdDoctor(argv) {
       lines.push(`hello           失败: ${errText(error)}`);
     } finally {
       try {
-        bridge.close();
+        await bridge.close();
       } catch {
         /* already closed */
       }
@@ -305,20 +314,21 @@ async function cmdAct(argv) {
   if (source.startsWith("@")) {
     const file = resolve(source.slice(1));
     try {
-      text = readFileSync(file, "utf8");
+      // Windows editors (and PowerShell) like to prepend a BOM; JSON.parse hates it.
+      text = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
     } catch (error) {
-      throw new UsageError(`读不到动作文件 ${file}: ${error.message}`);
+      throw new UsageError(`读不到动作文件 ${file}: ${error.message}`, false);
     }
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    throw new UsageError(`动作不是合法 JSON: ${error.message}`);
+    throw new UsageError(`动作不是合法 JSON: ${error.message}`, false);
   }
   const actions = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.actions) ? parsed.actions : null;
-  if (!actions) throw new UsageError('动作 JSON 必须是动作数组，或 {"actions": [...]}');
-  if (!actions.length) throw new UsageError("动作数组是空的");
+  if (!actions) throw new UsageError('动作 JSON 必须是动作数组，或 {"actions": [...]}', false);
+  if (!actions.length) throw new UsageError("动作数组是空的", false);
 
   const args = { actions };
   if (opts["dry-run"] || parsed?.dry_run === true) args.dry_run = true;
@@ -505,6 +515,7 @@ function ensureBundle(pkgPath) {
     } catch (error) {
       throw new Error(`读不到 ${pkgPath}: ${error.message}`);
     }
+    raw = raw.replace(/^\uFEFF/, ""); // editors on Windows add a BOM; JSON.parse does not accept it
     try {
       pkg = JSON.parse(raw);
     } catch (error) {
@@ -563,6 +574,163 @@ async function cmdInstall(argv) {
   return ok ? EXIT_OK : EXIT_FAIL;
 }
 
+// ---- overlay (人用的桌面小条) -----------------------------------------------
+
+const OVERLAY_USAGE = `DeepDive Overlay — 屏幕顶部的小条（Skydive 手感）
+
+用法:
+  deepdive overlay [options]
+
+选项:
+  --model ID       模型 id（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
+  --hotkey KEY     唤出热键（默认 ctrl+space；支持 ctrl/alt/shift/win + a-z 0-9 space f1-f12 enter）
+  --max-width N    截图最大宽度（像素，默认 1280）
+  --check          只跑 DeepDiveOverlay.exe --print-config 打印解析后的配置 JSON（key 打码），不开窗、不调模型
+  --help, -h       这份帮助
+
+启动后:
+  Ctrl+Space 唤出/收起 · Enter 开始（或给正在干活的它补一句）· Esc Esc / Ctrl+Alt+Q / 「停止」立刻停 ·
+  你一动鼠标它就暂停。缺 exe 或源码更新时会先调 overlay/build.mjs 的 buildOverlay() 编一次。
+
+配置解析顺序: flags → DEEPDIVE_* 环境变量 → DSH 的 opencode-go 凭据 → 默认值。
+`;
+
+let cachedOverlay = null;
+
+async function overlayBuild() {
+  if (!cachedOverlay) {
+    try {
+      cachedOverlay = await import("../overlay/build.mjs");
+    } catch (error) {
+      throw new Error(`找不到 overlay 构建脚本 overlay/build.mjs: ${errText(error)}`);
+    }
+  }
+  return cachedOverlay;
+}
+
+/** Make sure DeepDiveOverlay.exe exists and is up to date; return its path. */
+async function resolveOverlayExe() {
+  if (process.platform !== "win32") {
+    throw new Error("DeepDive Overlay 是 Windows 程序（WinForms + .NET Framework 的 csc.exe）。");
+  }
+  const mod = await overlayBuild();
+  if (typeof mod.buildOverlay !== "function") {
+    throw new Error("overlay/build.mjs 没有导出 buildOverlay()");
+  }
+  let exe;
+  try {
+    exe = mod.buildOverlay({});
+  } catch (error) {
+    throw new Error(`overlay 构建失败: ${errText(error)}`);
+  }
+  if (!exe) exe = mod.OVERLAY_EXE;
+  if (!exe || !existsSync(exe)) throw new Error(`overlay 构建没有产出 exe: ${exe ?? "?"}`);
+  return String(exe);
+}
+
+/** `ctrl+alt+q` → `Ctrl+Alt+Q`; the default stays `Ctrl+Space`. */
+function hotkeyLabel(raw) {
+  if (!raw) return "Ctrl+Space";
+  const named = { ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", space: "Space", enter: "Enter", esc: "Esc", tab: "Tab" };
+  return String(raw)
+    .split("+")
+    .map((part) => {
+      const key = part.trim().toLowerCase();
+      if (named[key]) return named[key];
+      if (/^f([1-9]|1[0-2])$/.test(key)) return `F${key.slice(1)}`;
+      return key.length === 1 ? key.toUpperCase() : key.charAt(0).toUpperCase() + key.slice(1);
+    })
+    .join("+");
+}
+
+/** Spawn a short-lived child (the overlay exe in --check mode) and wait for its exit code. */
+function runToExit(exe, args, timeoutMs = 20000) {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(value);
+    };
+    const child = spawn(exe, args, { stdio: "ignore", windowsHide: true });
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        /* already gone */
+      }
+      finish({ code: null, timedOut: true });
+    }, timeoutMs);
+    child.on("error", (error) => finish({ code: null, error }));
+    child.on("close", (code, signal) => finish({ code, signal }));
+  });
+}
+
+async function cmdOverlay(argv) {
+  if (argv.includes("--help") || argv.includes("-h") || argv[0] === "help") {
+    process.stdout.write(OVERLAY_USAGE);
+    return EXIT_OK;
+  }
+  const { opts, pos } = parseCli(argv, {
+    values: ["model", "hotkey", "max-width"],
+    flags: ["check"],
+  });
+  if (pos.length) throw new UsageError(`overlay 不接收位置参数: ${pos.join(" ")}`);
+
+  const exeArgs = [];
+  if (opts.model !== undefined) {
+    if (!String(opts.model).trim()) throw new UsageError("--model 需要一个模型 id");
+    exeArgs.push("--model", String(opts.model));
+  }
+  if (opts.hotkey !== undefined) {
+    if (!String(opts.hotkey).trim()) throw new UsageError("--hotkey 需要一个热键，例如 ctrl+space");
+    exeArgs.push("--hotkey", String(opts.hotkey));
+  }
+  if (opts["max-width"] !== undefined) {
+    exeArgs.push("--max-width", String(toInt(opts["max-width"], "max-width", 16, 8192)));
+  }
+
+  // Missing or stale exe: buildOverlay() compiles it (and skips when the exe is fresh).
+  const exe = await resolveOverlayExe();
+
+  if (opts.check) {
+    const temp = join(tmpdir(), `deepdive-overlay-config-${process.pid}-${Date.now()}.json`);
+    try {
+      const r = await runToExit(exe, ["--print-config", temp, ...exeArgs], 20000);
+      if (r.error) throw new Error(`overlay --print-config 启动失败: ${errText(r.error)}`);
+      if (r.timedOut) throw new Error("overlay --print-config 超时（20 s）");
+      if (r.code !== 0) throw new Error(`overlay --print-config 退出码 ${r.code}`);
+      if (!existsSync(temp)) throw new Error(`overlay --print-config 没有写出 ${temp}`);
+      const raw = readFileSync(temp, "utf8").replace(/^\uFEFF/, "").trim();
+      if (!raw) throw new Error("overlay --print-config 写出的配置是空的");
+      try {
+        console.log(JSON.stringify(JSON.parse(raw), null, 2));
+      } catch {
+        console.log(raw);
+      }
+      return EXIT_OK;
+    } finally {
+      try {
+        if (existsSync(temp)) rmSync(temp, { force: true });
+      } catch {
+        /* temp file: best effort */
+      }
+    }
+  }
+
+  const child = spawn(exe, exeArgs, { detached: true, stdio: "ignore" });
+  let spawnError = null;
+  child.on("error", (error) => {
+    spawnError = error;
+  });
+  child.unref();
+  await new Promise((done) => setTimeout(done, 200));
+  if (spawnError) throw new Error(`overlay 启动失败: ${errText(spawnError)}`);
+  console.log(`DeepDive Overlay 已启动 — 按 ${hotkeyLabel(opts.hotkey)} 唤出`);
+  return EXIT_OK;
+}
+
 // ---- entry -----------------------------------------------------------------
 
 async function main(argv) {
@@ -597,12 +765,16 @@ async function main(argv) {
         return await cmdBench(rest);
       case "install":
         return await cmdInstall(rest);
+      case "overlay":
+        return await cmdOverlay(rest);
       default:
         throw new UsageError(`未知命令: ${name}`);
     }
   } catch (error) {
     if (error instanceof UsageError) {
-      process.stderr.write(`deepdive: ${error.message}\n\n${USAGE}`);
+      process.stderr.write(`deepdive: ${error.message}\n`);
+      if (error.showUsage) process.stderr.write(`\n${USAGE}`);
+      else process.stderr.write(`提示: deepdive act \x27[{"type":"move","x":100,"y":200}]\x27 或 @actions.json\n`);
       return EXIT_USAGE;
     }
     process.stderr.write(`deepdive: ${errText(error)}\n`);

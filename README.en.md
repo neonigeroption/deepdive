@@ -22,12 +22,41 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 - **`skip_if_unchanged`** — incremental looks: when nothing changed you get the text summary only.
 - **Zero third-party dependencies** — Node ESM, `node --test` built in, host links only assemblies that ship with Windows.
 
+## The Skydive feel (overlay)
+
+`deepdive overlay` is the **human front end** of DeepDive: a small always-running desktop bar with the same rhythm of use as Skydive.
+
+![The DeepDive overlay bar](assets/overlay.png)
+
+| You | It |
+| --- | --- |
+| Press **Ctrl+Space** | A bar (~560×74, top-most, borderless, no taskbar entry) appears at the top centre of the screen with the text box focused |
+| Type (or press 🎙 and speak), hit Enter | It **starts looking and acting right away**: screenshot → model answers with JSON → `SendInput` moves mouse/keyboard → screenshot again, until `done:true` |
+| Type another line while it works | That line is queued as a **mid-flight instruction** and injected into the next model step (`用户补充: …`) — no need to wait for it to stop |
+| Press **Esc Esc** / **Ctrl+Alt+Q** / the **停止** button | The current task stops at once; `Ctrl+Alt+Q` is the global panic key (polled every 50 ms) |
+| Move your own mouse | It **pauses** — the status line says `已暂停（检测到你动了鼠标）` — and resumes once your hand has been still for 700 ms |
+| It finishes | Status line: `完成: <its one-line summary>` |
+
+```powershell
+node bin/deepdive.mjs overlay                                   # start (builds once if the exe is missing or stale, ~1 s)
+node bin/deepdive.mjs overlay --check                           # print the resolved config JSON (API key masked), no window
+node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; also --hotkey ctrl+space, --max-width N
+```
+
+**This is the default front end.** It works the way Skydive does: press the hotkey, talk and it starts working, add a line mid-flight, stop at any moment, pause the moment you touch the mouse.
+**The DSH tools (`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`) are the programming interface for agents; the overlay is the path for people.**
+Both read the same DSH credentials (`opencode-go` baseURL + API key): the overlay posts straight to `POST {baseURL}/chat/completions` and does not go through a DSH session.
+
+Window, hotkeys, the loop protocol (the JSON the model returns), pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
+The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
+
 ## Quick start
 
 ```powershell
 node host/build.mjs                          # build the native host (first run also builds it, ~1 s)
 node bin/deepdive.mjs doctor                 # platform, csc, host startup, capture/coords/arm path
 node bin/deepdive.mjs install --profile desktop
+node bin/deepdive.mjs overlay                # the desktop bar (Skydive feel): press Ctrl+Space, speak or type
 # restart DSH, then say: "look at my screen"
 ```
 
@@ -94,16 +123,17 @@ Protocol field tables, both request lifecycles, the arm and bridge state machine
 ```powershell
 node --test test/                # unit tests (the integration test skips itself off Windows)
 node host/build.mjs --force      # force a rebuild after editing DeepDiveHost.cs
-node bin/deepdive.mjs --help     # CLI: doctor / look / act / wait / arm / disarm / bench / install
+node bin/deepdive.mjs --help     # CLI: overlay / doctor / look / act / wait / arm / disarm / bench / install
+node overlay/build.mjs --force   # force-rebuild the overlay after editing DeepDiveOverlay.cs
 ```
 
-Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (standalone CLI), `host/` (C# host + build script), `test/`, `docs/`. Plugin config keys: `ttlMs`, `exe`, `requestTimeoutMs`; `DEEPDIVE_HOST_LOG=0` mutes the host stderr echo. See [CONTRIBUTING.md](CONTRIBUTING.md) for adding tools and action types.
+Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (standalone CLI), `host/` (C# host + build script), `overlay/` (C# desktop bar + build script), `test/`, `docs/`. Plugin config keys: `ttlMs`, `exe`, `requestTimeoutMs`; `DEEPDIVE_HOST_LOG=0` mutes the host stderr echo. See [CONTRIBUTING.md](CONTRIBUTING.md) for adding tools and action types.
 
 ## Known limitations
 
 - **Windows only**: the native host needs .NET Framework 4.x `csc.exe` and Win32.
 - **No recording or playback**: no GIF/MP4, no replay.
-- **No voice**: speech input is DSH's own business; DeepDive only looks and acts.
+- **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
 - **Zero third-party npm packages**, and no assemblies beyond those Windows ships.
 - **Images are downscaled** to `max_width` (1280 default); read coordinates on the image, act through `scale`.
 

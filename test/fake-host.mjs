@@ -9,6 +9,12 @@
 //   event  — push an unsolicited `{"event":"disarmed"}` line before acking
 import { createInterface } from "node:readline";
 
+// `node --test` (no path arguments) collects every file under test/ as a test
+// file. This helper is not a test: when the runner hands it the child context it
+// must exit at once instead of waiting on a stdin the runner never closes.
+// bridge.test.mjs deletes NODE_TEST_CONTEXT before it spawns the real fake host.
+if (process.env.NODE_TEST_CONTEXT) process.exit(0);
+
 const VERSION = "fake-1.0.0";
 const HOTKEY = "ctrl+alt+q";
 const SCREEN = { x: 0, y: 0, w: 1920, h: 1080 };

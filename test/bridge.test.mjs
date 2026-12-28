@@ -10,6 +10,11 @@ import test from "node:test";
 
 import { HostBridge, HostError } from "../lib/bridge.js";
 
+// `node --test` with no arguments collects test/fake-host.mjs too. That file
+// exits when it sees the runner's NODE_TEST_CONTEXT, so the children spawned
+// here must not inherit it.
+delete process.env.NODE_TEST_CONTEXT;
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FAKE = join(HERE, "fake-host.mjs");
 

@@ -31,6 +31,34 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 - **`skip_if_unchanged`** —— 增量的截图：画面没变就只回文字摘要，不重复铺图像。
 - **零第三方依赖** —— Node ESM（`node --test` 自带测试），host 只链 Windows 自带的 .NET Framework 程序集。
 
+## Skydive 手感（overlay）
+
+`deepdive overlay` 是 DeepDive 的**人用前端**：一个常驻的桌面小条，用法节奏跟 Skydive 一致。
+
+![DeepDive Overlay 悬浮条](assets/overlay.png)
+
+| 你做的 | 它做的 |
+| --- | --- |
+| 按 **Ctrl+Space** | 屏幕顶部中央弹出小条（约 560×74，置顶、无边框、不出现在任务栏），输入框已聚焦 |
+| 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → `SendInput` 动鼠标键盘 → 再截一张，循环到 `done:true` |
+| 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
+| 按 **Esc Esc** / **Ctrl+Alt+Q** / 点「停止」 | 当前任务立刻停手；`Ctrl+Alt+Q` 是全局急停（50 ms 轮询） |
+| 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续 |
+| 它说完了 | 状态行显示「完成: <它的一句话总结>」 |
+
+```powershell
+node bin/deepdive.mjs overlay                                   # 启动（缺 exe 或源码更新会先编一次，约 1 秒）
+node bin/deepdive.mjs overlay --check                           # 只打印解析后的配置 JSON（API key 打码），不开窗
+node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+space、--max-width N
+```
+
+**这就是默认的前端。** 跟 Skydive 的用法一致：按热键唤出、说完就动、随时补一句、随时停、你一动手它就暂停。
+**DSH 工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是给 agent 用的编程接口，overlay 是给人用的那条路。**
+两者共用同一份 DSH 凭据（`opencode-go` 的 `baseURL` + API key）：overlay 直接 `POST {baseURL}/chat/completions`，不经过 DSH 会话。
+
+窗口、热键表、循环协议（模型回的 JSON）、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
+overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
+
 ## 快速开始
 
 ```powershell
@@ -43,7 +71,10 @@ node bin/deepdive.mjs doctor
 # 3. 装进 DSH 的 desktop profile
 node bin/deepdive.mjs install --profile desktop
 
-# 4. 重启 DSH，然后在对话里说一句：
+# 4. 桌面小条（Skydive 手感）：启动后按 Ctrl+Space 唤出，说完它就动手
+node bin/deepdive.mjs overlay
+
+# 5. 重启 DSH，然后在对话里说一句：
 #    "看一下我的屏幕"
 ```
 
@@ -138,7 +169,8 @@ flowchart LR
 ```powershell
 node --test test/                # 全部单测（Windows 上的集成测试会在非 Windows 平台自行跳过）
 node host/build.mjs --force      # 强制重编 host（改了 DeepDiveHost.cs 之后）
-node bin/deepdive.mjs --help     # CLI：doctor / look / act / wait / arm / disarm / bench / install / version
+node bin/deepdive.mjs --help     # CLI：overlay / doctor / look / act / wait / arm / disarm / bench / install / version
+node overlay/build.mjs --force   # 强制重编 overlay（改了 DeepDiveOverlay.cs 之后）
 ```
 
 想加工具或加动作类型，看 [CONTRIBUTING.md](CONTRIBUTING.md)；数据通路与协议字段看 [docs/architecture.md](docs/architecture.md)。
@@ -155,19 +187,21 @@ lib/bridge.js               插件 ↔ host 的 NDJSON RPC 客户端
 lib/coords.js               图像 ↔ 屏幕坐标换算（纯函数）
 lib/guard.js                arm / TTL 状态（纯函数）
 lib/pathing.js              定位 host、缺失时触发编译
-bin/deepdive.mjs            独立 CLI（doctor/look/act/wait/arm/disarm/bench/install）
+bin/deepdive.mjs            独立 CLI（overlay/doctor/look/act/wait/arm/disarm/bench/install）
 host/DeepDiveHost.cs        C# 常驻 host
 host/build.mjs              csc 编译脚本
 host/bin/DeepDiveHost.exe   编译产物（git 忽略）
+overlay/DeepDiveOverlay.cs  C# 桌面小条（Skydive 手感的人用前端）
+overlay/build.mjs           csc 编译脚本（buildOverlay）
 test/*.test.mjs             node --test
-docs/                       架构与 Skydive 功能对照
+docs/                       架构、overlay 与 Skydive 功能对照
 ```
 
 ## Known limitations
 
 - **Windows only**：native host 依赖 .NET Framework 4.x 的 `csc.exe` 与 Win32 API。
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
-- **不接语音**：说话这件事交给 DSH 自己的语音输入，DeepDive 只负责看与动。
+- **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
 - **零第三方依赖**：不引任何 npm 包，也不引任何非 Windows 自带的程序集。
 - **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。
 
