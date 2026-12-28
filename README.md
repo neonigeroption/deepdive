@@ -100,6 +100,24 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、**语音聆听态 / 输出卡与转录 / Esc 层级 / 信息动作（0.6.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
 overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
 
+## 游戏搭档（DeepDive.Game · 6.3astra 版融合）
+
+除了通用桌面 overlay，本仓库还并入了 **6.3astra（GPT-6.3 Astra / Codex）那版做的《酒鬼女神的酒诡》专用搭子**，在同一套 DSH 凭据下融合两侧优点：
+
+| 来自 6.3astra 版 | 来自 DeepSeek 版（overlay） | 融合后 |
+| --- | --- | --- |
+| 窗口内虚拟指针（`AimMarker`，245 ms 行程，蓝紫渐变指针 + 气泡） | Skydive 风格 cursor companion（210×64 分层窗、0.28 s ease） | 指针只在目标窗口里，**不动系统光标** |
+| `GameWindow`：窗口消息发键/点击、前后台重绑 | `VirtualClick`（UIA → PostMessage → 真实输入兜底） | 桌面与游戏都走「不抢鼠标」优先路径 |
+| 选杯静帧 `CupInput`（`Still` 冻结画面 + 窗口短暂对位再还原） | 语音聆听态 / 输出卡+转录 / Esc 层级 | 游戏里也能开口下单、看转录 |
+| `Fingerprint`（90×50 降采样稳定性判据） | 流式 DeepSeek（`reasoning_effort=off`） | 画面在动就不出手，等动画稳定 |
+
+```powershell
+node bin/deepdive.mjs game
+```
+
+`game/` 是 6.3astra 版源码（`*.cs` + `build.ps1`，exe 在 `game/bin/`），复用 DSH 的 opencode-go 凭据请求 `deepseek-v4.1-flash`。
+细节见 [game/README.md](game/README.md)（含它自己那套本机改动说明）。
+
 ## 快速开始
 
 ```powershell

@@ -91,6 +91,23 @@ Both read the same DSH credentials (`opencode-go` baseURL + API key): the overla
 Window, hotkeys, the loop protocol (the JSON the model returns), **the cursor companion and independent pointer (0.5.0)**, **voice listening / output card and transcript / Esc layering / info actions (0.6.0)**, command-bar metrics, UI Automation, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
 The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
 
+## Game companion (DeepDive.Game · fused from the 6.3astra edition)
+
+This repo also carries the **6.3astra (GPT-6.3 Astra / Codex) edition built for the game 《酒鬼女神的酒诡》**, fused with the DeepSeek overlay on the same DSH credentials:
+
+| from the 6.3astra edition | from the DeepSeek overlay | fused result |
+| --- | --- | --- |
+| in-window virtual pointer (`AimMarker`, 245 ms travel, blue-violet gradient + bubble) | Skydive-style cursor companion (210×64 layered, 0.28 s ease) | the pointer lives inside the target window and **does not move the system cursor** |
+| `GameWindow` (window-message input, foreground/background rebind) | `VirtualClick` (UIA → PostMessage → real input last) | both desktop and game prefer the no-hijack path |
+| `CupInput` still-frame (freeze the view, nudge the window, restore) | voice listening / output card + transcript / Esc layers | you can talk to it and read the transcript while playing |
+| `Fingerprint` (90×50 stability check) | streaming DeepSeek (`reasoning_effort=off`) | it waits while the screen is still animating |
+
+```powershell
+node bin/deepdive.mjs game
+```
+
+`game/` holds the 6.3astra sources (`*.cs` + `build.ps1`; exe in `game/bin/`); it reuses the DSH opencode-go credentials with `deepseek-v4.1-flash`. See [game/README.md](game/README.md).
+
 ## Quick start
 
 ```powershell
