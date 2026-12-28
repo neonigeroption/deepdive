@@ -41,6 +41,8 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 | --- | --- |
 | 按 **Ctrl+Space** | 屏幕顶部中央弹出小条（约 560×74，置顶、无边框、不出现在任务栏），输入框已聚焦 |
 | 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → `SendInput` 动鼠标键盘 → 再截一张，循环到 `done:true` |
+| 它干活的时候 | 屏幕上多一支**它自己的蓝色箭头**（独立小窗，点不到、不抢焦点），每一步动作先滑到目标点；你原来的光标位置在任务开始时被记住，结束时你没动过就还回去 |
+| 它按控件办事 | 每步除了截图还收到前台窗口的**控件树摘要**（≤40 行）：于是能按名字点按钮、往输入框填值、把窗口拉到前台、开程序、贴一段文本 |
 | 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
 | 按 **Esc Esc** / **Ctrl+Alt+Q** / 点「停止」 | 当前任务立刻停手；`Ctrl+Alt+Q` 是全局急停（50 ms 轮询） |
 | 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续 |
@@ -52,11 +54,24 @@ node bin/deepdive.mjs overlay --check                           # 只打印解�
 node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+space、--max-width N
 ```
 
+**overlay 0.4.0 新增**：
+
+- **自己的光标** —— 独立小窗（约 32×32，置顶、`WS_EX_NOACTIVATE` 不抢焦点）画一支 `#4C8DFF` 的箭头：任务开始时出现，动作时 ~120 ms 滑到目标点（窗口左上角 `(x-2, y-2)`，尖端对着目标），`done` / 停止 / 出错就隐藏。真实点击仍走 `SendInput`。
+- **UI Automation** —— 每步多一段前台窗口的控件树摘要（ControlType / Name / 屏幕矩形，最多 40 行、1600 字符）；新增 5 个动作：`click_text`（按名字/角色找控件再点）、`set_text`（`ValuePattern` 填值，不支持就 Ctrl+A + 逐字输入）、`focus_window`（还原 + 置前）、`launch`（`Process.Start`，失败退 Win+R）、`paste`（STA 线程剪贴板 + Ctrl+V）。
+- **Action speed** —— `DEEPDIVE_ACTION_SPEED=deliberate|balanced|fast`（默认 `balanced`）：动作之间停顿 180 / 80 / 25 ms，click 的 down→up 40 / 15 / 5 ms。
+- **自定义指令** —— `%USERPROFILE%\.deepdive\instructions.md`（UTF-8，≤2000 字符），**每次任务开始时重读**并追加到 system prompt 末尾。
+- **调试** —— `--uia-dump <file>` 只把前台窗口的 UI 摘要写成 JSON（`{"window":…,"lines":[…]}`，不截屏、不调模型）；`--print-config` 的 JSON 里多出 `action_speed` 与 `instructions_path`。
+
+```powershell
+# 只导控件树看它认得出什么，不发一次模型请求
+.\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
+```
+
 **这就是默认的前端。** 跟 Skydive 的用法一致：按热键唤出、说完就动、随时补一句、随时停、你一动手它就暂停。
 **DSH 工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是给 agent 用的编程接口，overlay 是给人用的那条路。**
 两者共用同一份 DSH 凭据（`opencode-go` 的 `baseURL` + API key）：overlay 直接 `POST {baseURL}/chat/completions`，不经过 DSH 会话。
 
-窗口、热键表、循环协议（模型回的 JSON）、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
+窗口、热键表、循环协议（模型回的 JSON）、**自己的光标与 UI Automation（0.4.0）**、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
 overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
 
 ## 快速开始
@@ -202,6 +217,7 @@ docs/                       架构、overlay 与 Skydive 功能对照
 - **Windows only**：native host 依赖 .NET Framework 4.x 的 `csc.exe` 与 Win32 API。
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
 - **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
+- **UIA 只看前台窗口**：控件树摘要封顶 40 行 / 1600 字符、最多遍历 400 个 descendant，超了截断（`…（已截断）`）；UIA 读不到就只留一行 `[UI] (不可用: …)`。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
 - **零第三方依赖**：不引任何 npm 包，也不引任何非 Windows 自带的程序集。
 - **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。
 

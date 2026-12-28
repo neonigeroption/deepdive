@@ -32,6 +32,8 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 | --- | --- |
 | Press **Ctrl+Space** | A bar (~560×74, top-most, borderless, no taskbar entry) appears at the top centre of the screen with the text box focused |
 | Type (or press 🎙 and speak), hit Enter | It **starts looking and acting right away**: screenshot → model answers with JSON → `SendInput` moves mouse/keyboard → screenshot again, until `done:true` |
+| While it works | A **blue arrow of its own** (a separate small window that cannot be clicked and never takes focus) glides to the target before each action; your own cursor position is remembered at task start and put back afterwards if you did not move it |
+| Acting on controls | Each step it also gets a **control-tree digest** of the foreground window (≤40 lines), so it can click a button by name, fill a text box, bring a window to the front, launch a program or paste a block of text |
 | Type another line while it works | That line is queued as a **mid-flight instruction** and injected into the next model step (`用户补充: …`) — no need to wait for it to stop |
 | Press **Esc Esc** / **Ctrl+Alt+Q** / the **停止** button | The current task stops at once; `Ctrl+Alt+Q` is the global panic key (polled every 50 ms) |
 | Move your own mouse | It **pauses** — the status line says `已暂停（检测到你动了鼠标）` — and resumes once your hand has been still for 700 ms |
@@ -43,11 +45,24 @@ node bin/deepdive.mjs overlay --check                           # print the reso
 node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; also --hotkey ctrl+space, --max-width N
 ```
 
+**New in overlay 0.4.0**:
+
+- **Its own pointer** — a borderless ~32×32 top-most window (`WS_EX_NOACTIVATE`, never takes focus) drawing a `#4C8DFF` arrow: shown when a task starts, glides (~120 ms) to each action's target with its tip at `(x-2, y-2)`, hidden on `done` / stop / error. Real clicks still go through `SendInput`.
+- **UI Automation** — every step also carries a digest of the foreground window's control tree (control type / name / screen bounds, ≤40 lines, ≤1600 chars), plus five action types: `click_text` (find a control by name/role, then click), `set_text` (`ValuePattern`, falling back to Ctrl+A + typing), `focus_window` (restore + foreground), `launch` (`Process.Start`, falling back to Win+R), `paste` (STA-thread clipboard + Ctrl+V).
+- **Action speed** — `DEEPDIVE_ACTION_SPEED=deliberate|balanced|fast` (default `balanced`): 180 / 80 / 25 ms between actions, click down→up 40 / 15 / 5 ms.
+- **Custom instructions** — `%USERPROFILE%\.deepdive\instructions.md` (UTF-8, ≤2000 chars), **re-read at each task start** and appended to the system prompt.
+- **Debugging** — `--uia-dump <file>` writes the foreground window's UI digest as JSON (`{"window":…,"lines":[…]}`) without a screenshot or a model call; `--print-config` now also reports `action_speed` and `instructions_path`.
+
+```powershell
+# dump the control tree only — no screenshot, no model call
+.\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
+```
+
 **This is the default front end.** It works the way Skydive does: press the hotkey, talk and it starts working, add a line mid-flight, stop at any moment, pause the moment you touch the mouse.
 **The DSH tools (`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`) are the programming interface for agents; the overlay is the path for people.**
 Both read the same DSH credentials (`opencode-go` baseURL + API key): the overlay posts straight to `POST {baseURL}/chat/completions` and does not go through a DSH session.
 
-Window, hotkeys, the loop protocol (the JSON the model returns), pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
+Window, hotkeys, the loop protocol (the JSON the model returns), **its own pointer and UI Automation (0.4.0)**, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
 The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
 
 ## Quick start
@@ -134,6 +149,7 @@ Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (sta
 - **Windows only**: the native host needs .NET Framework 4.x `csc.exe` and Win32.
 - **No recording or playback**: no GIF/MP4, no replay.
 - **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
+- **UIA reads the foreground window only**: the digest is capped at 40 lines / 1600 chars and 400 descendants, then truncated (`…（已截断）`); if UIA fails the whole section is one `[UI] (不可用: …)` line. Canvas, custom-drawn and game UIs have no named controls — pixel coordinates remain the fallback.
 - **Zero third-party npm packages**, and no assemblies beyond those Windows ships.
 - **Images are downscaled** to `max_width` (1280 default); read coordinates on the image, act through `scale`.
 

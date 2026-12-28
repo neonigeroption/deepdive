@@ -2,7 +2,7 @@
 // (--print-config / --version / --smoke). The exe is a winexe built with csc, so it
 // can only run on Windows; everywhere else every test is skipped.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -164,3 +164,175 @@ test("--smoke opens the bar, closes it, and exits 0 within 20 s", { skip: SKIP }
   assert.equal(result.status, 0, `--smoke should exit 0 (signal ${result.signal})`);
   assert.ok(elapsed < 20000, `--smoke should close within 20 s, took ${elapsed} ms`);
 });
+
+// --- round 2 (v0.4.0) --------------------------------------------------------
+// --print-config gained action_speed / instructions_path, and --uia-dump dumps the
+// foreground window's UI Automation digest as {"window": "...", "lines": [...]}.
+
+const ACTION_SPEEDS = ["deliberate", "balanced", "fast"];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A fresh temp dir per dump. The directory name carries spaces on purpose: the
+// overlay resolves its own argv and must cope with a quoted path.
+function tempJsonFile(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  return {
+    dir,
+    file: join(dir, "dump.json"),
+    done: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+// The masked key and "no raw key anywhere" checks, reused by the v0.4.0 config tests.
+function assertNoRawKey(config, raw) {
+  const masked = config.api_key ?? config.apiKey;
+  if (masked !== undefined) {
+    assert.equal(typeof masked, "string", "api_key is a string");
+    assert.ok(masked.length > 0, "api_key is a masked value, not empty");
+    assert.match(masked, /(…|\.\.\.|\*)/, `api_key should look masked: ${masked}`);
+    assert.ok(masked.length < 40, `api_key is truncated, got ${masked.length} chars`);
+  }
+  for (const key of rawKeys()) {
+    assert.ok(!raw.includes(key), "the raw API key must not appear anywhere in the config JSON");
+  }
+}
+
+// Run --print-config into a temp file and return { config, raw }. Extra env vars are
+// layered on top of the inherited environment (e.g. DEEPDIVE_ACTION_SPEED).
+function printConfig(exe, extraEnv = {}) {
+  const tmp = tempJsonFile("deepdive config ");
+  try {
+    const result = runExe(exe, ["--print-config", tmp.file], {
+      env: { ...process.env, ...extraEnv },
+    });
+    assert.equal(result.error, null, `--print-config failed to run: ${result.error?.message}`);
+    assert.equal(result.status, 0, `--print-config should exit 0 (signal ${result.signal})`);
+    assert.ok(existsSync(tmp.file), `--print-config should write ${tmp.file}`);
+    const raw = readFileSync(tmp.file, "utf8");
+    return { config: JSON.parse(raw), raw };
+  } finally {
+    tmp.done();
+  }
+}
+
+test("--print-config reports action_speed and instructions_path (v0.4.0)", { skip: SKIP }, async (t) => {
+  const exe = await overlayExe(t);
+  if (!exe) return;
+  const { config, raw } = printConfig(exe);
+
+  assert.equal(typeof config.action_speed, "string", "action_speed is a string");
+  assert.ok(
+    ACTION_SPEEDS.includes(config.action_speed),
+    `action_speed is one of ${ACTION_SPEEDS.join("/")}, got ${JSON.stringify(config.action_speed)}`,
+  );
+  if (!process.env.DEEPDIVE_ACTION_SPEED) {
+    assert.equal(config.action_speed, "balanced", "action_speed defaults to balanced");
+  }
+
+  assert.equal(typeof config.instructions_path, "string", "instructions_path is a string");
+  if (config.instructions_path.length > 0) {
+    assert.match(
+      config.instructions_path,
+      /instructions\.md$/i,
+      `instructions_path should point at instructions.md: ${config.instructions_path}`,
+    );
+  }
+
+  assertNoRawKey(config, raw);
+});
+
+test("DEEPDIVE_ACTION_SPEED=fast is reflected in --print-config", { skip: SKIP }, async (t) => {
+  const exe = await overlayExe(t);
+  if (!exe) return;
+  const { config, raw } = printConfig(exe, { DEEPDIVE_ACTION_SPEED: "fast" });
+  assert.equal(
+    config.action_speed,
+    "fast",
+    "the DEEPDIVE_ACTION_SPEED override must show up as action_speed",
+  );
+  assertNoRawKey(config, raw);
+});
+
+test("--uia-dump writes { window, lines } JSON for the foreground window", { skip: SKIP }, async (t) => {
+  const exe = await overlayExe(t);
+  if (!exe) return;
+  const tmp = tempJsonFile("deepdive uia ");
+  try {
+    const result = runExe(exe, ["--uia-dump", tmp.file]);
+    assert.equal(result.error, null, `--uia-dump failed to run: ${result.error?.message}`);
+    assert.equal(result.status, 0, `--uia-dump should exit 0 (signal ${result.signal})`);
+    assert.ok(existsSync(tmp.file), `--uia-dump should write ${tmp.file}`);
+
+    const dump = JSON.parse(readFileSync(tmp.file, "utf8"));
+    assert.equal(typeof dump.window, "string", "window is the foreground window title (a string)");
+    assert.ok(Array.isArray(dump.lines), "lines is an array");
+    // A headless runner may have no foreground window at all: 0 lines is a valid dump.
+    for (const line of dump.lines) assert.equal(typeof line, "string", "every digest line is a string");
+  } finally {
+    tmp.done();
+  }
+});
+
+// Notepad PIDs currently on the desktop, so the test only ever closes what it opened.
+function notepadPids() {
+  const out = spawnSync("tasklist", ["/FI", "IMAGENAME eq notepad.exe", "/FO", "CSV", "/NH"], {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 10000,
+  });
+  const pids = new Set();
+  for (const line of (out.stdout ?? "").split(/\r?\n/)) {
+    const match = /^"notepad\.exe"\s*,\s*"(\d+)"/i.exec(line.trim());
+    if (match) pids.add(Number(match[1]));
+  }
+  return pids;
+}
+
+test(
+  "--uia-dump on Notepad lists its controls when Notepad owns the foreground",
+  { skip: SKIP || (process.env.CI ? "CI is set: no interactive desktop to drive" : false) },
+  async (t) => {
+    const exe = await overlayExe(t);
+    if (!exe) return;
+    const probe = spawnSync("where", ["notepad"], { encoding: "utf8", windowsHide: true, timeout: 10000 });
+    if (probe.status !== 0) return t.skip("notepad.exe is not on PATH");
+
+    const before = notepadPids();
+    const child = spawn("notepad.exe", [], { detached: true, stdio: "ignore", windowsHide: false });
+    child.unref();
+    const tmp = tempJsonFile("deepdive notepad ");
+    try {
+      await sleep(1500);
+      const result = runExe(exe, ["--uia-dump", tmp.file]);
+      assert.equal(result.error, null, `--uia-dump failed to run: ${result.error?.message}`);
+      assert.equal(result.status, 0, `--uia-dump should exit 0 (signal ${result.signal})`);
+      assert.ok(existsSync(tmp.file), `--uia-dump should write ${tmp.file}`);
+
+      const dump = JSON.parse(readFileSync(tmp.file, "utf8"));
+      assert.equal(typeof dump.window, "string", "window is a string");
+      assert.ok(Array.isArray(dump.lines), "lines is an array");
+
+      // Desktop luck: only check the control list when Notepad really is the foreground
+      // window. Anything else (a window manager, a locked session) is a skip, not a failure.
+      if (!/notepad|记事本/i.test(dump.window)) {
+        return t.skip(`the foreground window is not Notepad (got ${JSON.stringify(dump.window)})`);
+      }
+      assert.ok(dump.lines.length >= 3, `Notepad should expose >=3 controls, got ${dump.lines.length}`);
+      assert.ok(
+        dump.lines.some((line) => /\[(Edit|Document|MenuBar)\]/.test(line)),
+        `the Digest should include an editor control:\n${dump.lines.join("\n")}`,
+      );
+    } finally {
+      // Close only the Notepad instances this test started.
+      for (const pid of notepadPids()) {
+        if (before.has(pid)) continue;
+        spawnSync("taskkill", ["/PID", String(pid), "/F"], {
+          windowsHide: true,
+          timeout: 10000,
+          stdio: "ignore",
+        });
+      }
+      tmp.done();
+    }
+  },
+);

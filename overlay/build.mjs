@@ -50,6 +50,59 @@ export function findSpeechDir() {
 }
 
 /**
+ * UI Automation client assemblies (UIAutomationClient.dll / UIAutomationTypes.dll)
+ * ship next to the WPF assemblies under Framework64\v4.0.30319\WPF on a stock
+ * Windows; the GAC has them too (one folder per assembly). They are separate
+ * documents, so the result is a list of /lib directories to search.
+ */
+export function findUiaDirs() {
+  const root = windir();
+  const direct = [
+    join(root, "Microsoft.NET", "Framework64", "v4.0.30319", "WPF"),
+    join(root, "Microsoft.NET", "Framework", "v4.0.30319", "WPF"),
+  ].filter(
+    (d) => existsSync(join(d, "UIAutomationClient.dll")) && existsSync(join(d, "UIAutomationTypes.dll")),
+  );
+  if (direct.length > 0) return direct.slice(0, 1);
+
+  const dirs = [];
+  for (const name of ["UIAutomationClient", "UIAutomationTypes"]) {
+    const gac = join(root, "Microsoft.NET", "assembly", "GAC_MSIL", name);
+    try {
+      const versionDirs = readdirSync(gac)
+        .map((v) => join(gac, v))
+        .filter((d) => existsSync(join(d, name + ".dll")) || hasDllRecursive(d, name + ".dll"))
+        .sort()
+        .reverse();
+      if (versionDirs.length > 0) {
+        const hit = versionDirs.find((d) => existsSync(join(d, name + ".dll"))) ||
+          findDllDir(versionDirs[0], name + ".dll");
+        if (hit && !dirs.includes(hit)) dirs.push(hit);
+      }
+    } catch {
+      // no GAC entry for this assembly
+    }
+  }
+  return dirs.length > 0 ? dirs : null;
+}
+
+function hasDllRecursive(dir, file) {
+  try {
+    return readdirSync(dir).some((n) => n.toLowerCase() === file.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function findDllDir(dir, file) {
+  try {
+    return readdirSync(dir).map((n) => join(dir, n)).find((p) => existsSync(join(p, file))) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Compile DeepDiveOverlay.cs into overlay/bin/DeepDiveOverlay.exe when it is
  * missing or older than its source. Synchronous: the first call pays ~1 s.
  */
@@ -78,6 +131,14 @@ export function buildOverlay({ force = false, quiet = false } = {}) {
         "Install the Desktop profile of .NET Framework 4.8.",
     );
   }
+  const uiaDirs = findUiaDirs();
+  if (!uiaDirs) {
+    throw new Error(
+      "UIAutomationClient.dll / UIAutomationTypes.dll not found — they ship with the .NET Framework 4.x " +
+        "WPF assemblies (Framework64\\v4.0.30319\\WPF or GAC_MSIL).",
+    );
+  }
+  const libArgs = ["/lib:" + speechDir].concat(uiaDirs.map((d) => "/lib:" + d));
   const args = [
     "/nologo",
     "/target:winexe",
@@ -87,11 +148,15 @@ export function buildOverlay({ force = false, quiet = false } = {}) {
     // The source carries Chinese UI strings; tell csc the file is UTF-8 even
     // when it has no BOM (the default ANSI code page would mangle them).
     "/codepage:65001",
-    "/lib:" + speechDir,
+    ...libArgs,
     "/r:System.Windows.Forms.dll",
     "/r:System.Drawing.dll",
     "/r:System.Web.Extensions.dll",
     "/r:System.Speech.dll",
+    "/r:UIAutomationClient.dll",
+    "/r:UIAutomationTypes.dll",
+    // UIA hands out System.Windows.Rect (BoundingRectangle), which lives in WindowsBase.
+    "/r:WindowsBase.dll",
     "/out:bin\\DeepDiveOverlay.exe",
     "DeepDiveOverlay.cs",
   ];
