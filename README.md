@@ -37,6 +37,10 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 
 ![DeepDive Overlay 悬浮条](assets/overlay.png)
 
+![语音聆听态：I'm all ears… + 6 根音量柱 + 胶囊底边辉光](assets/voice.png)
+
+![输出卡（✓ 完成: … 与 ×）与展开的「输出」转录卡](assets/transcript.png)
+
 | 你做的 | 它做的 |
 | --- | --- |
 | 按 **Ctrl+Alt+Space**（主热键；微软拼音占着 Ctrl+Space 时用它） | 屏幕顶部中央弹出命令条（560×56 胶囊 + 40 高状态药丸，置顶、无边框、不进任务栏），输入框已聚焦；再按收起。Ctrl+Space 没被占用时也一并注册 |
@@ -45,10 +49,10 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 | 它怎么点 | 优先 UIA 模式（`Invoke` / `Toggle` / `SelectionItem` / `Expand`，文本框 `SetFocus`）→ 其次 `PostMessage` 鼠标消息 → 都不行才短暂借用真实指针（`SetCursorPos` + `SendInput`）并立刻还原；结果串带 `[uia\|post\|real]`。`move` 只动 overlay 自己的指针，`scroll` / `drag` 也先走 `PostMessage` |
 | 它按控件办事 | 每步除了截图还收到前台窗口的**控件树摘要**（≤40 行）：于是能按名字点按钮、往输入框填值、把窗口拉到前台、开程序、贴一段文本 |
 | 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
-| 按 **Esc** / **Ctrl+Alt+Q** / 点停止钮 | Esc：有任务就停，空闲则收起面板；`Ctrl+Alt+Q` 是全局急停（50 ms 轮询）；停止钮同理 |
+| 按 **Esc** | 一次一层：**聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。全局急停是 **Ctrl+Alt+Q** / **Ctrl+Alt+Esc**（两条并列的别名，停聆听也停任务）；**停止**钮同理 |
 | 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续（判据是你自己是否在动，不是光标停在哪） |
 | 缩放 / 挪位置 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 0.7–1.6 缩放整个面板；按住背景可拖动，位置与缩放分别记在 `%USERPROFILE%\.deepdive\overlay-pos.txt` / `overlay-scale.txt` |
-| 它说完了 | 状态行显示「完成: <它的一句话总结>」 |
+| 它说完了 | 状态行变成**输出卡**：`✓ 完成: <它的一句话总结>` + 右侧一枚 **40 圆 `×`**；点 `×` 收起本次输出，点**胶囊主体**展开「`输出`」转录卡（最多 230 高，最近 200 行 `思考:` / `→ 动作结果`），再点收起 |
 
 ![DeepDive 自己的鼠标：无尾蓝色指针 + DeepDive 名牌](assets/cursor.png)
 
@@ -56,7 +60,15 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 node bin/deepdive.mjs overlay                                   # 启动（缺 exe 或源码更新会先编一次，约 1 秒）
 node bin/deepdive.mjs overlay --check                           # 只打印解析后的配置 JSON（API key 打码），不开窗
 node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+alt+space、--max-width N
+.\overlay\bin\DeepDiveOverlay.exe --voice                        # 启动即进聆听态（--voice 是 exe 自己的 flag）
 ```
+
+**overlay 0.6.0 新增**：
+
+- **语音聆听态** —— 点 🎙（或 `--voice`）进入聆听：录入行左边 `I'm all ears…`（17pt semibold）、中间实时识别片段（16pt，满 12 字就只留最新的 11 字）、右边 **6 根音量柱**（3.5 DIP 宽、间距 3、围绕中线 **4–26 DIP** 高：`breath = 0.14 + 0.14·(0.5+0.5·sin(2.2t+0.8i))`、`ripple = 0.5+0.5·sin(6t+1.1i)`、`loud = max(0,(sample−0.12)/0.88)`、`v = min(1, breath + loud·profile[i]·(0.7+0.3·ripple))`、`h = 4 + 22·v`，`profile = 0.55 / 0.85 / 1.0 / 0.92 / 0.72 / 0.5`）；`sample` 来自 `AudioLevelUpdated` 的 0–100 → 0–1，带 **0.12 s 缓出**。胶囊底边有一条主题色**声音辉光**（`min(1, level×15.5/12)`，裁剪在胶囊内）。识别走 `DictationGrammar` + `RecognizeAsync(Multiple)`：`SpeechHypothesized` 更新片段，`SpeechRecognized` 拿最终结果直接提交（任务在跑就按 `用户补充` 排队）；**边听边开工**——片段 ≥2 字且连续 **1.2 s** 没变，就直接当任务提交并退出聆听。
+- **输出卡（状态药丸）+ 转录** —— 40 高药丸本身就是输出卡：阶段符号 **`✦`** 运行 / **`⇥`** 排队 / **`⚠`** 失败 / **`✓`** 完成；运行中文字白 0.45 加一道 96 DIP 白带，每 **1.8 s** 从左扫到右。跑完右侧多一枚 **40 圆 `×`**（点它收起本次输出回到 idle 行）；**点胶囊主体**展开「`输出`」转录卡（面板向下 **+300 DIP**，卡片 ≤**230** 高，顶边与水平中心不动，自动滚到最新）——转录来自循环流水：每步 `思考: <thought≤140>` 加每条 `→ <动作结果≤110>`，保留最近 **200 行**。任务结束后输出卡一直留着，直到点 `×` 或下一次任务开始。
+- **Esc 的层级** —— **聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。新增与 Ctrl+Alt+Q 并列的全局急停别名 **Ctrl+Alt+Esc**（两者都先停聆听、再停任务）。
+- **两个信息动作** —— `{"type":"clipboard_get"}`（STA 线程读剪贴板文本，换行折成空格，≤2000 字符 → `clipboard_get: <text>`）与 `{"type":"list_windows"}`（最多 15 个可见顶层窗口标题 → `list_windows: a | b | c`）；这类动作的结果不回灌就白问，所以会以 **`上一步结果: …`**（≤1200 字符）写进**下一步**的说明里（同一轮多个结果用 `；` 串起来）。
 
 **overlay 0.5.0 新增**：
 
@@ -85,7 +97,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 **DSH 工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是给 agent 用的编程接口，overlay 是给人用的那条路。**
 两者共用同一份 DSH 凭据（`opencode-go` 的 `baseURL` + API key）：overlay 直接 `POST {baseURL}/chat/completions`，不经过 DSH 会话。
 
-窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
+窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、**语音聆听态 / 输出卡与转录 / Esc 层级 / 信息动作（0.6.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
 overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
 
 ## 快速开始
@@ -230,7 +242,7 @@ docs/                       架构、overlay 与 Skydive 功能对照
 
 - **Windows only**：native host 依赖 .NET Framework 4.x 的 `csc.exe` 与 Win32 API。
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
-- **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
+- **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；0.6.0 起有聆听态 UI（`I'm all ears…` + 6 根音量柱 + 底边辉光），识别片段 ≥2 字稳定 1.2 s 会自动开工，`--voice` 启动即进聆听态。DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
 - **UIA 只看前台窗口**：控件树摘要封顶 40 行 / 1600 字符、最多遍历 400 个 descendant，超了截断（`…（已截断）`）；UIA 读不到就只留一行 `[UI] (不可用: …)`。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
 - **独立指针的三级路径**：UIA 模式只覆盖普通的左键单击，右键 / 多击 / 控件不支持时落到 `PostMessage`，窗口消息也不接受时才短暂借用真实指针并立刻还原。
 - **命令条主题固定**：DeepSeek 蓝 `#4D6BFA`，无主题 / 皮肤切换；缩放 0.7–1.6、位置可拖动并记忆。

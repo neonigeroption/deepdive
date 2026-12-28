@@ -51,6 +51,7 @@ namespace DeepDive
         public string ActPath;
         public bool Smoke;
         public bool Version;
+        public bool Voice;
     }
 
     // ---- resolved configuration -------------------------------------------
@@ -375,6 +376,8 @@ namespace DeepDive
 
         private const int HOTKEY_ID = 0x4D44;
         private const int HOTKEY_ID2 = 0x4D45;
+        private const int HOTKEY_ID3 = 0x4D46;  // Ctrl+Alt+Q  panic (alias)
+        private const int HOTKEY_ID4 = 0x4D47;  // Ctrl+Alt+Esc panic (alias)
         private const int MOD_ALT = 0x0001;
         private const int MOD_CONTROL = 0x0002;
         private const int MOD_SHIFT = 0x0004;
@@ -400,6 +403,11 @@ namespace DeepDive
         // SPEC4 geometry, DIP (multiplied by dpi/96 * zoom at layout time).
         private const int PANEL_W_DIP = 600;
         private const int PANEL_H_DIP = 136;
+        private const int PANEL_GROW_DIP = 300;
+        private const int TRANSCRIPT_CARD_Y_DIP = 130;
+        private const int TRANSCRIPT_MAX_H_DIP = 230;
+        private const int TRANSCRIPT_MAX_LINES = 200;
+        private const int CLOSE_DISC_DIP = 40;
         private const int CAP_X_DIP = 20;
         private const int CAP_Y_DIP = 16;
         private const int CAP_W_DIP = 560;
@@ -427,11 +435,14 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
   {""type"":""focus_window"",""title"":""记事本""}
   {""type"":""launch"",""target"":""notepad""}
   {""type"":""paste"",""text"":""要粘贴的文字""}
+  {""type"":""clipboard_get""}
+  {""type"":""list_windows""}
   {""type"":""wait"",""ms"":500}
 一次可以给 0~8 个动作。用 done:true 表示任务完成（最后一轮 actions 可为空）。
 每步说明里会附一段 [UI] 控件清单（当前前台窗口，控件名 + 类型 + 屏幕坐标 @x,y wxh）。
 能用 click_text / set_text / focus_window / launch / paste 就别硬猜坐标；坐标类动作才用截图里量出来的像素。
 set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配（不分大小写），role 可填 button/edit/menuitem/tabitem/hyperlink/checkbox/radio/listitem。
+clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标题，两者的结果会以「上一步结果: …」写进下一步的说明里。
 看不见的、拿不准的就再看一次：actions 为空、done:false 就会继续下一步。
 窗口标题可能是英文（如 Notepad、无标题 - Notepad）也可能带前缀，一律以 [UI] 清单里的名字为准；找不到窗口时错误信息会列出当前可见窗口。
 某个动作失败时不要放弃：错误会以「动作 X 失败: …」附在下一步里，照着提示换正确的标题/控件名/坐标再试。
@@ -602,6 +613,22 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private int _agentY;
         private SpeechRecognitionEngine _recognizer;
         private bool _voiceOn;
+        // ---- SPEC5: listening state / output card / transcript -----------
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private System.Windows.Forms.Timer _animTimer;
+        private Font _fontEars;        // "I'm all ears…" 17pt semibold
+        private Font _fontHyp;         // live hypothesis 16pt
+        private Font _fontCardHead;    // "输出" 12pt
+        private Font _fontCardLine;    // transcript lines 12pt
+        private bool _listening;
+        private string _hypothesis = "";
+        private long _hypothesisSince;
+        private volatile float _sample;   // 0..1 from AudioLevelUpdated
+        private float _level;             // 0..1 eased (0.12 s)
+        private bool _expanded;
+        private bool _hasOutput;
+        private readonly List<string> _transcript = new List<string>();
+        private readonly object _transcriptLock = new object();
         // Last known position of the USER's system cursor. CheckPause compares
         // GetCursorPos against this to tell whether the user moved the mouse.
         private int _lastSysX;
@@ -894,6 +921,13 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             _smokeTimer.Interval = 1500;
             _smokeTimer.Tick += OnSmokeTick;
             if (_smoke) Shown += OnFirstShown;
+
+            // 30 Hz repaint clock: the listening level meter and the running
+            // shimmer both move, everything else stays still.
+            _animTimer = new System.Windows.Forms.Timer();
+            _animTimer.Interval = 33;
+            _animTimer.Tick += OnAnimTick;
+            _animTimer.Start();
         }
 
         // Everything in SPEC4 is a DIP number: px = dip * dpi/96 * zoom.
@@ -903,7 +937,8 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             _layingOut = true;
             try
             {
-                ClientSize = new Size(S(PANEL_W_DIP), S(PANEL_H_DIP));
+                int panelH = PANEL_H_DIP + (_expanded ? PANEL_GROW_DIP : 0);
+                ClientSize = new Size(S(PANEL_W_DIP), S(panelH));
                 BackColor = ColBg;
 
                 // Fonts are swapped, never disposed: WinForms keeps a cache of the
@@ -915,6 +950,10 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 _fontInput = fIn;
                 _fontCaption = fCap;
                 _fontStatus = fStat;
+                _fontEars = UiFont(17f, true);
+                _fontHyp = UiFont(16f, false);
+                _fontCardHead = UiFont(12f, true);
+                _fontCardLine = UiFont(12f, false);
 
                 _input.Font = fIn;
                 _input.BackColor = ColBg;
@@ -935,13 +974,20 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 _micBtn.SetBounds(capX + S(464), capY + S(9), S(BTN_DIP), S(BTN_DIP));
                 _stopBtn.SetBounds(capX + S(514), capY + S(9), S(BTN_DIP), S(BTN_DIP));
 
-                // The window is only the two pills: capsule + status row.
+                // The window is the three pills: capsule + status row, plus the
+                // transcript card while it is expanded.
                 using (GraphicsPath a = Gfx.RoundRect(new RectangleF(capX, capY, S(CAP_W_DIP), S(CAP_H_DIP)), S(28)))
                 using (GraphicsPath b = Gfx.RoundRect(new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP)), S(20)))
                 using (GraphicsPath both = new GraphicsPath())
                 {
                     both.AddPath(a, false);
                     both.AddPath(b, false);
+                    if (_expanded)
+                    {
+                        RectangleF cr = TranscriptCardRect();
+                        using (GraphicsPath c = Gfx.RoundRect(cr, S(20)))
+                            both.AddPath(c, false);
+                    }
                     Region oldRegion = Region;
                     Region r = new Region(both);
                     Region = r;
@@ -1012,57 +1058,331 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 using (Pen pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f)) g.DrawPath(pen, p);
             }
 
-            // caption ("新任务" / "给正在跑的任务补充")
-            if (_fontCaption != null)
+            if (_listening) PaintListenRow(g, cap);
+            else PaintInputRow(g);
+
+            PaintStatus(g);
+            if (_expanded) PaintTranscript(g);
+        }
+
+        // caption ("新任务" / "给正在跑的任务补充") — the normal input row.
+        private void PaintInputRow(Graphics g)
+        {
+            if (_fontCaption == null) return;
+            using (SolidBrush b = new SolidBrush(ColCaption))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
-                using (SolidBrush b = new SolidBrush(ColCaption))
-                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+                sf.Alignment = StringAlignment.Near;
+                sf.LineAlignment = StringAlignment.Near;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                RectangleF r = new RectangleF(S(CAP_X_DIP + 22), S(CAP_Y_DIP + 4), S(CAP_W_DIP - 44), S(22));
+                g.DrawString(_busy ? "给正在跑的任务补充" : "新任务", _fontCaption, b, r, sf);
+            }
+        }
+
+        // ---- SPEC5: listening row (Skydive "listening") --------------------
+        // Left "I'm all ears…" 17pt semibold, middle live hypothesis 16pt,
+        // right the 6-bar level meter, bottom edge an accent glow clipped to the
+        // capsule.
+        private void PaintListenRow(Graphics g, RectangleF cap)
+        {
+            float cy = cap.Y + cap.Height / 2f;
+            if (_fontEars != null)
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xF2, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
                 {
-                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.LineAlignment = StringAlignment.Center;
                     sf.Alignment = StringAlignment.Near;
-                    sf.LineAlignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
                     sf.Trimming = StringTrimming.EllipsisCharacter;
-                    RectangleF r = new RectangleF(S(CAP_X_DIP + 22), S(CAP_Y_DIP + 4), S(CAP_W_DIP - 44), S(22));
-                    g.DrawString(_busy ? "给正在跑的任务补充" : "新任务", _fontCaption, b, r, sf);
+                    RectangleF r = new RectangleF(cap.X + S(22), cy - S(16), S(188), S(32));
+                    g.DrawString("I'm all ears…", _fontEars, b, r, sf);
                 }
             }
+            string hyp = HypothesisDisplay();
+            if (_fontHyp != null && hyp.Length > 0)
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xE0, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    RectangleF r = new RectangleF(cap.X + S(214), cy - S(15), S(196), S(30));
+                    g.DrawString(hyp, _fontHyp, b, r, sf);
+                }
+            }
+            DrawLevelMeter(g, cap.X + S(438), cy);
+            PaintListenGlow(g, cap);
+        }
 
-            // status pill
-            RectangleF st = new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP));
+        // Head-truncated: once 12 characters accumulate only the newest 11 are
+        // shown, prefixed with an ellipsis, so the newest syllables stay visible.
+        private string HypothesisDisplay()
+        {
+            string h = _hypothesis == null ? "" : _hypothesis;
+            if (h.Length >= 12) h = "…" + h.Substring(h.Length - 11);
+            return h;
+        }
+
+        // 6 bars, 3.5 DIP wide, 3 DIP apart, centred on the capsule midline,
+        // 4..26 pt tall: h = 4 + 22 * v.
+        private void DrawLevelMeter(Graphics g, float cx, float cy)
+        {
+            double t = _clock.ElapsedMilliseconds / 1000.0;
+            float s = _level;
+            float loud = (s - 0.12f) / 0.88f;
+            if (loud < 0f) loud = 0f;
+            if (loud > 1f) loud = 1f;
+            float[] profile = new float[] { 0.55f, 0.85f, 1.0f, 0.92f, 0.72f, 0.5f };
+            float bw = S(3.5f);
+            float gap = S(3f);
+            float total = 6f * bw + 5f * gap;
+            float x0 = cx - total / 2f;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(255 * 0.62), Color.White)))
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    double breath = 0.14 + 0.14 * (0.5 + 0.5 * Math.Sin(2.2 * t + 0.8 * i));
+                    double ripple = 0.5 + 0.5 * Math.Sin(6.0 * t + 1.1 * i);
+                    double v = breath + loud * profile[i] * (0.7 + 0.3 * ripple);
+                    if (v > 1.0) v = 1.0;
+                    if (v < 0.0) v = 0.0;
+                    float h = S((float)(4.0 + 22.0 * v));
+                    RectangleF r = new RectangleF(x0 + i * (bw + gap), cy - h / 2f, bw, h);
+                    using (GraphicsPath p = Gfx.RoundRect(r, bw / 2f))
+                        g.FillPath(b, p);
+                }
+            }
+        }
+
+        // Accent glow on the capsule's bottom edge, clipped inside the capsule
+        // (three stacked translucent rounded rects stand in for a blur).
+        private void PaintListenGlow(Graphics g, RectangleF cap)
+        {
+            float strength = _level * 15.5f / 12f;
+            if (strength > 1f) strength = 1f;
+            if (strength <= 0.005f) return;
+            GraphicsState st = g.Save();
+            try
+            {
+                using (GraphicsPath clip = Gfx.RoundRect(cap, S(28)))
+                    g.SetClip(clip, CombineMode.Intersect);
+                for (int i = 0; i < 3; i++)
+                {
+                    float inset = S(6f + i * 10f);
+                    float hgt = S(16f - i * 4f);
+                    RectangleF r = new RectangleF(cap.X + inset, cap.Bottom - hgt,
+                        cap.Width - inset * 2f, hgt * 2f);
+                    int alpha = (int)Math.Round(strength * (64 - i * 18));
+                    if (alpha < 1) continue;
+                    using (GraphicsPath p = Gfx.RoundRect(r, hgt))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(alpha, Tint.Active.Value)))
+                        g.FillPath(b, p);
+                }
+            }
+            catch { }
+            finally { g.Restore(st); }
+        }
+
+        // ---- status pill = the output card ---------------------------------
+        private RectangleF StatusRect()
+        {
+            return new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP));
+        }
+
+        private RectangleF DiscRect()
+        {
+            float d = S(CLOSE_DISC_DIP);
+            return new RectangleF(S(STAT_X_DIP) + S(STAT_W_DIP) - d - S(2), S(STAT_Y_DIP), d, d);
+        }
+
+        private RectangleF TranscriptCardRect()
+        {
+            return new RectangleF(S(20), S(TRANSCRIPT_CARD_Y_DIP), S(PANEL_W_DIP - 40), S(TRANSCRIPT_MAX_H_DIP));
+        }
+
+        private void PaintStatus(Graphics g)
+        {
+            RectangleF st = StatusRect();
             using (GraphicsPath p = Gfx.RoundRect(st, S(20)))
             {
                 using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, p);
                 using (Pen pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) g.DrawPath(pen, p);
             }
-            if (_fontStatus != null)
+            if (_fontStatus == null) return;
+
+            float right = st.Right - S(16);
+            if (_hasOutput) right = DiscRect().X - S(8);
+
+            float left = st.X + S(18);
+            string glyph = PhaseGlyph();
+            if (glyph.Length > 0)
             {
-                string text = StatusText();
-                if (text.Length > 0)
+                using (SolidBrush gb = new SolidBrush(StatusColor()))
+                using (StringFormat sf = StatusFormat())
+                    g.DrawString(glyph, _fontStatus, gb, new RectangleF(left, st.Y, S(24), st.Height), sf);
+                left += S(24);
+            }
+
+            string text = _statusText == null ? "" : _statusText;
+            if (text.Length > 0)
+            {
+                RectangleF r = new RectangleF(left, st.Y, Math.Max(8f, right - left), st.Height);
+                if (_phase == PHASE_WORKING) PaintShimmerText(g, r, text);
+                else
                 {
                     using (SolidBrush b = new SolidBrush(StatusColor()))
-                    using (StringFormat sf = new StringFormat())
-                    {
-                        sf.LineAlignment = StringAlignment.Center;
-                        sf.Alignment = StringAlignment.Near;
-                        sf.Trimming = StringTrimming.EllipsisCharacter;
-                        sf.FormatFlags |= StringFormatFlags.NoWrap;
-                        RectangleF r = new RectangleF(S(STAT_X_DIP + 22), S(STAT_Y_DIP), S(STAT_W_DIP - 44), S(STAT_H_DIP));
+                    using (StringFormat sf = StatusFormat())
                         g.DrawString(text, _fontStatus, b, r, sf);
+                }
+            }
+
+            if (_hasOutput) PaintCloseDisc(g);
+        }
+
+        private static StringFormat StatusFormat()
+        {
+            StringFormat sf = new StringFormat();
+            sf.LineAlignment = StringAlignment.Center;
+            sf.Alignment = StringAlignment.Near;
+            sf.Trimming = StringTrimming.EllipsisCharacter;
+            sf.FormatFlags |= StringFormatFlags.NoWrap;
+            return sf;
+        }
+
+        // White 0.45 text plus a 96 DIP band that sweeps left→right every 1.8 s
+        // (clip rect + a three-stop gradient drawn over the text).
+        private void PaintShimmerText(Graphics g, RectangleF r, string text)
+        {
+            using (StringFormat sf = StatusFormat())
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb((int)Math.Round(255 * 0.45), 255, 255, 255)))
+                    g.DrawString(text, _fontStatus, b, r, sf);
+
+                float bandW = S(96);
+                double t = _clock.ElapsedMilliseconds / 1800.0;
+                float phase = (float)(t - Math.Floor(t));
+                float bx = r.X - bandW + phase * (r.Width + bandW);
+                GraphicsState st = g.Save();
+                try
+                {
+                    g.SetClip(new RectangleF(bx, r.Y, bandW, r.Height), CombineMode.Intersect);
+                    using (LinearGradientBrush lb = new LinearGradientBrush(
+                        new PointF(bx, r.Y), new PointF(bx + bandW, r.Y),
+                        Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0, 255, 255, 255)))
+                    {
+                        ColorBlend cb = new ColorBlend(3);
+                        cb.Colors = new Color[] {
+                            Color.FromArgb(0, 255, 255, 255),
+                            Color.FromArgb(210, 255, 255, 255),
+                            Color.FromArgb(0, 255, 255, 255) };
+                        cb.Positions = new float[] { 0f, 0.5f, 1f };
+                        lb.InterpolationColors = cb;
+                        g.DrawString(text, _fontStatus, lb, r, sf);
                     }
                 }
+                catch { }
+                finally { g.Restore(st); }
             }
         }
 
-        private string StatusText()
+        // 40 DIP round × at the trailing end, only once the run has ended.
+        private void PaintCloseDisc(Graphics g)
         {
-            string body = _statusText == null ? "" : _statusText;
+            RectangleF d = DiscRect();
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(24, 255, 255, 255)))
+                g.FillEllipse(b, d);
+            if (_fontStatus == null) return;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(200, 255, 255, 255)))
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Alignment = StringAlignment.Center;
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+                g.DrawString("×", _fontStatus, b, d, sf);
+            }
+        }
+
+        // ---- transcript card ------------------------------------------------
+        private void PaintTranscript(Graphics g)
+        {
+            RectangleF card = TranscriptCardRect();
+            using (GraphicsPath p = Gfx.RoundRect(card, S(20)))
+            {
+                using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) g.DrawPath(pen, p);
+            }
+
+            float padX = S(18), padTop = S(12);
+            float y = card.Y + padTop;
+            string[] lines;
+            lock (_transcriptLock)
+            {
+                lines = _transcript.ToArray();
+            }
+
+            if (_fontCardHead != null)
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xB0, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Near;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    float hh = _fontCardHead.GetHeight(g);
+                    g.DrawString("输出", _fontCardHead, b,
+                        new RectangleF(card.X + padX, y, card.Width - 2f * padX, hh), sf);
+                    y += hh + S(6);
+                }
+            }
+            if (_fontCardLine == null) return;
+
+            float lineH = _fontCardLine.GetHeight(g) + S(4);
+            float bottom = card.Bottom - S(10);
+            float inner = bottom - y;
+            if (inner < lineH) return;
+            int visible = (int)(inner / lineH);
+            if (visible < 1) visible = 1;
+            int start = lines.Length > visible ? lines.Length - visible : 0;
+
+            GraphicsState st = g.Save();
+            try
+            {
+                using (GraphicsPath clip = Gfx.RoundRect(card, S(20)))
+                    g.SetClip(clip, CombineMode.Intersect);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xD8, 255, 255, 255)))
+                using (StringFormat sf = new StringFormat())
+                {
+                    sf.LineAlignment = StringAlignment.Near;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    float ly = y;
+                    for (int i = start; i < lines.Length; i++)
+                    {
+                        g.DrawString(lines[i], _fontCardLine, b,
+                            new RectangleF(card.X + padX, ly, card.Width - 2f * padX, lineH), sf);
+                        ly += lineH;
+                        if (ly > bottom) break;
+                    }
+                }
+            }
+            finally { g.Restore(st); }
+        }
+
+        private string PhaseGlyph()
+        {
             switch (_phase)
             {
-                case PHASE_WORKING: return "◐ " + body;
-                case PHASE_PAUSED: return "⏸ " + body;
-                case PHASE_DONE: return "✓ " + body;
-                case PHASE_ERROR: return "⚠ " + body;
-                default: return body;
+                case PHASE_WORKING: return "\u2726";   // ✦ running
+                case PHASE_PAUSED: return "\u21E5";    // ⇥ queued
+                case PHASE_ERROR: return "\u26A0";     // ⚠ failed
+                case PHASE_DONE: return "\u2713";      // ✓ done
+                default: return "";
             }
         }
 
@@ -1082,6 +1402,9 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private void OnBarMouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
+            // The output card's × disc and body take precedence over dragging.
+            if (_hasOutput && DiscRect().Contains(e.Location)) { DismissOutput(); return; }
+            if (StatusRect().Contains(e.Location)) { ToggleTranscript(); return; }
             _dragging = true;
             _dragStart = Cursor.Position;
             _dragOrigin = Location;
@@ -1135,6 +1458,8 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         {
             try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { }
             try { UnregisterHotKey(Handle, HOTKEY_ID2); } catch { }
+            try { UnregisterHotKey(Handle, HOTKEY_ID3); } catch { }
+            try { UnregisterHotKey(Handle, HOTKEY_ID4); } catch { }
             base.OnHandleDestroyed(e);
         }
 
@@ -1148,8 +1473,20 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                     ToggleBar();
                     return;
                 }
+                if (id == HOTKEY_ID3 || id == HOTKEY_ID4)
+                {
+                    // Ctrl+Alt+Q / Ctrl+Alt+Esc: the global emergency brake.
+                    PanicStop();
+                    return;
+                }
             }
             base.WndProc(ref m);
+        }
+
+        private void PanicStop()
+        {
+            if (_listening) StopListening();
+            if (_busy) StopTask();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -1157,6 +1494,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             _stop = true;
             try { _pollTimer.Stop(); } catch { }
             try { _blinkTimer.Stop(); } catch { }
+            try { _animTimer.Stop(); } catch { }
             StopVoiceHard();
             try { CursorCompanion.HideNow(); } catch { }
             // The remembered position is written when a drag ends; exiting does
@@ -1182,6 +1520,10 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             {
                 ok2 = RegisterHotKey(Handle, HOTKEY_ID2, MOD_CONTROL | MOD_NOREPEAT, 0x20);
             }
+            // Panic aliases (SPEC5): Ctrl+Alt+Q kept for compatibility, plus
+            // Ctrl+Alt+Esc. Both fail silently when another app owns the chord.
+            bool ok3 = RegisterHotKey(Handle, HOTKEY_ID3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x51);
+            bool ok4 = RegisterHotKey(Handle, HOTKEY_ID4, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x1B);
             try
             {
                 string d = ConfigDir();
@@ -1190,7 +1532,9 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                     Directory.CreateDirectory(d);
                     File.WriteAllText(Path.Combine(d, "overlay-hotkey.txt"),
                         _cfg.Hotkey + "=" + (ok ? "ok" : "fail:" + err) + "\n" +
-                        "ctrl+space=" + (ok2 ? "ok" : "fail") + "\n",
+                        "ctrl+space=" + (ok2 ? "ok" : "fail") + "\n" +
+                        "ctrl+alt+q=" + (ok3 ? "ok" : "fail") + "\n" +
+                        "ctrl+alt+esc=" + (ok4 ? "ok" : "fail") + "\n",
                         new UTF8Encoding(false));
                 }
             }
@@ -1387,20 +1731,20 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         {
             // The placeholder stays up while the field is empty (Skydive keeps
             // "Tell DeepDive what to do" visible even when the bar is focused).
-            if (_hint != null && _input != null) _hint.Visible = _input.Text.Length == 0;
+            if (_hint != null && _input != null) _hint.Visible = !_listening && _input.Text.Length == 0;
             Invalidate();
         }
 
         private void OnInputLostFocus(object sender, EventArgs e)
         {
-            if (_hint != null && _input != null) _hint.Visible = _input.Text.Length == 0;
+            if (_hint != null && _input != null) _hint.Visible = !_listening && _input.Text.Length == 0;
             Invalidate();
         }
 
         private void OnInputTextChanged(object sender, EventArgs e)
         {
             if (_hint != null && _input != null)
-                _hint.Visible = _input.Text.Length == 0;
+                _hint.Visible = !_listening && _input.Text.Length == 0;
         }
 
         // Esc: running task -> stop it; idle -> collapse the bar.
@@ -1417,7 +1761,10 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             if (k == Keys.Escape)
             {
                 _lastEscTick = Environment.TickCount;
-                if (_busy) StopTask();
+                // Skydive layering: listening → task → transcript → hide.
+                if (_listening) StopListening();
+                else if (_busy) StopTask();
+                else if (_expanded) SetExpanded(false);
                 else HideBar();
                 return true;
             }
@@ -1450,12 +1797,99 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
 
         private void OnStopClick(object sender, EventArgs e)
         {
+            if (_listening) { StopListening(); return; }
             StopTask();
         }
 
         private void OnMicClick(object sender, EventArgs e)
         {
             ToggleVoice();
+        }
+
+        // ---- output card / transcript (SPEC5) ------------------------------
+        private void AddTranscript(string line)
+        {
+            if (line == null) return;
+            line = line.Trim();
+            if (line.Length == 0) return;
+            lock (_transcriptLock)
+            {
+                _transcript.Add(line);
+                while (_transcript.Count > TRANSCRIPT_MAX_LINES) _transcript.RemoveAt(0);
+            }
+            if (IsDisposed) return;
+            try
+            {
+                if (InvokeRequired) BeginInvoke(new Action(InvalidateTranscript));
+                else InvalidateTranscript();
+            }
+            catch { }
+        }
+
+        private void InvalidateTranscript()
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (_expanded) Invalidate();
+                else InvalidateStatus();
+            }
+            catch { }
+        }
+
+        // Grow / shrink the panel by 300 DIP, keeping the top edge and the
+        // horizontal centre fixed.
+        private void SetExpanded(bool expanded)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<bool>(SetExpanded), expanded); } catch { }
+                return;
+            }
+            if (_expanded == expanded) return;
+            int top = Top;
+            _expanded = expanded;
+            ApplyLayout();
+            Location = new Point(Location.X, top);
+            Invalidate();
+        }
+
+        private void ToggleTranscript()
+        {
+            if (_expanded) { SetExpanded(false); return; }
+            int count;
+            lock (_transcriptLock) { count = _transcript.Count; }
+            if (count == 0 && !_hasOutput) return;
+            SetExpanded(true);
+        }
+
+        // The × on the output card: back to the idle status line.
+        private void DismissOutput()
+        {
+            _hasOutput = false;
+            _phase = PHASE_IDLE;
+            lock (_transcriptLock) { _transcript.Clear(); }
+            _statusText = "就绪 · " + DisplayHotkey(_cfg.Hotkey);
+            SetExpanded(false);
+            Invalidate();
+        }
+
+        // DEEPDIVE_TEST_TRANSCRIPT=1: fake step flow so the expanded card can be
+        // inspected without a model call.
+        public void SeedTestTranscript()
+        {
+            AddTranscript("思考: 先看一下当前桌面上有哪些窗口。");
+            AddTranscript("→ list_windows → 记事本 | DeepDive Overlay | 设置");
+            AddTranscript("思考: 切到记事本，把内容读出来。");
+            AddTranscript("→ focus_window 记事本");
+            AddTranscript("→ clipboard_get → 这是一段测试文本");
+            AddTranscript("思考: 已经拿到结果，任务完成。");
+            _phase = PHASE_DONE;
+            _statusText = "完成: 已读到 3 个窗口";
+            _hasOutput = true;
+            if (!_expanded) SetExpanded(true); else ApplyLayout();
+            Invalidate();
         }
 
         private void Submit()
@@ -1483,6 +1917,10 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             _stop = false;
             _busy = true;
             lock (_queue) { _queue.Clear(); }
+            // a new task always starts with a clean, collapsed output card
+            lock (_transcriptLock) { _transcript.Clear(); }
+            _hasOutput = false;
+            SetExpanded(false);
             SetPhase(PHASE_WORKING);
             SetStatus("开始: " + Trunc(task, 80));
             Thread t = new Thread(delegate() { AgentLoop(task); });
@@ -1499,19 +1937,59 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             SetPhase(PHASE_IDLE);
         }
 
-        // ---- voice (best effort) ------------------------------------------
+        // ---- voice: listening state (SPEC5) --------------------------------
         private void ToggleVoice()
         {
-            if (_voiceOn)
+            if (_listening) { StopListening(); return; }
+            EnterListening();
+        }
+
+        // Enter the Skydive listening row: "I'm all ears…" + live hypothesis +
+        // the 6-bar level meter. --voice uses the same entry point.
+        public void EnterListening()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
             {
-                StopVoice();
-                SetStatus("已停止语音");
+                try { BeginInvoke(new Action(EnterListening)); } catch { }
                 return;
             }
+            if (_listening) return;
             if (!TryStartVoice())
             {
                 SetStatus("本机没有可用的语音识别");
+                return;
             }
+            _listening = true;
+            _hypothesis = "";
+            _hypothesisSince = _clock.ElapsedMilliseconds;
+            _level = 0f;
+            if (_input != null) _input.Visible = false;
+            if (_hint != null) _hint.Visible = false;
+            if (_micBtn != null) { _micBtn.Active = true; _micBtn.Invalidate(); }
+            SetStatus("正在听… 说完自动提交");
+            Invalidate();
+        }
+
+        private void StopListening()
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(StopListening)); } catch { }
+                return;
+            }
+            if (!_listening) return;
+            _listening = false;
+            _hypothesis = "";
+            _sample = 0f;
+            _level = 0f;
+            if (_input != null) _input.Visible = true;
+            if (_hint != null) _hint.Visible = _input != null && _input.Text.Length == 0;
+            if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
+            _voiceOn = false;
+            try { if (_recognizer != null) _recognizer.RecognizeAsyncStop(); } catch { }
+            Invalidate();
         }
 
         private bool TryStartVoice()
@@ -1540,12 +2018,12 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                     eng.LoadGrammar(new DictationGrammar());
                     eng.SetInputToDefaultAudioDevice();
                     eng.SpeechRecognized += OnSpeech;
+                    eng.SpeechHypothesized += OnHypothesized;
+                    eng.AudioLevelUpdated += OnAudioLevel;
                     _recognizer = eng;
                 }
                 _recognizer.RecognizeAsync(RecognizeMode.Multiple);
                 _voiceOn = true;
-                if (_micBtn != null) { _micBtn.Active = true; _micBtn.Invalidate(); }
-                SetStatus("正在听… 说完自动提交");
                 return true;
             }
             catch
@@ -1568,6 +2046,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private void StopVoiceHard()
         {
             _voiceOn = false;
+            _listening = false;
             try
             {
                 if (_recognizer != null)
@@ -1578,6 +2057,39 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             }
             catch { }
             _recognizer = null;
+        }
+
+        // AudioLevelUpdated fires on the recognizer's own thread: just store it.
+        private void OnAudioLevel(object sender, AudioLevelUpdatedEventArgs e)
+        {
+            try
+            {
+                float v = e.AudioLevel / 100f;
+                if (v < 0f) v = 0f;
+                if (v > 1f) v = 1f;
+                _sample = v;
+            }
+            catch { }
+        }
+
+        private void OnHypothesized(object sender, SpeechHypothesizedEventArgs e)
+        {
+            try
+            {
+                string text = e.Result == null ? "" : e.Result.Text;
+                if (IsDisposed) return;
+                BeginInvoke(new Action<string>(SetHypothesis), text == null ? "" : text.Trim());
+            }
+            catch { }
+        }
+
+        private void SetHypothesis(string text)
+        {
+            if (IsDisposed || !_listening) return;
+            if (text == null) text = "";
+            if (text == _hypothesis) return;
+            _hypothesis = text;
+            _hypothesisSince = _clock.ElapsedMilliseconds;
         }
 
         private void OnSpeech(object sender, SpeechRecognizedEventArgs e)
@@ -1592,13 +2104,56 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             catch { }
         }
 
+        // Final result: fill the input box and submit (running = a follow-up).
         private void VoiceResult(string text)
         {
             if (IsDisposed) return;
-            StopVoice();
+            if (_listening) StopListening();
+            SubmitVoice(text);
+        }
+
+        private void SubmitVoice(string text)
+        {
+            if (_input == null) return;
             _input.Text = text;
             _input.SelectionStart = _input.Text.Length;
             Submit();
+        }
+
+        // 30 Hz: eased level sample, the "stable hypothesis starts the job" rule,
+        // and repaints for whichever region is moving.
+        private void OnAnimTick(object sender, EventArgs e)
+        {
+            try
+            {
+                if (_listening)
+                {
+                    // 0.12 s ease-out towards the latest sample.
+                    _level = _sample + (_level - _sample) * (float)Math.Exp(-0.033 / 0.12);
+                    if (_level < 0f) _level = 0f;
+                    if (_level > 1f) _level = 1f;
+                    if (_hypothesis.Length >= 2 &&
+                        _clock.ElapsedMilliseconds - _hypothesisSince >= 1200)
+                    {
+                        string text = _hypothesis;
+                        StopListening();
+                        SubmitVoice(text);
+                    }
+                    InvalidateCapsule();
+                }
+                else if (_phase == PHASE_WORKING)
+                {
+                    InvalidateStatus();
+                }
+            }
+            catch { }
+        }
+
+        private void InvalidateCapsule()
+        {
+            if (IsDisposed || _layingOut) return;
+            try { Invalidate(new Rectangle(S(CAP_X_DIP), S(CAP_Y_DIP), S(CAP_W_DIP), S(CAP_H_DIP))); }
+            catch { }
         }
 
         // ---- the agent loop ------------------------------------------------
@@ -1606,6 +2161,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         {
             List<object> messages = new List<object>();
             string note = null;
+            string infoNote = null;
             int step = 0;
             int errStreak = 0;
             int endPhase = PHASE_IDLE;
@@ -1676,6 +2232,11 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                         h.Append('\n').Append(note);
                         note = null;
                     }
+                    if (infoNote != null)
+                    {
+                        h.Append("\n上一步结果: ").Append(Trunc(infoNote, 1200));
+                        infoNote = null;
+                    }
 
                     messages.Add(ContentMessage("user", h.ToString(), b64));
                     PruneMessages(messages);
@@ -1705,10 +2266,12 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                     string thought = Str(reply, "thought");
                     bool done = BoolOf(reply, "done");
                     List<object> actions = ListOf(reply, "actions");
+                    AddTranscript("思考: " + Trunc(thought, 140));
 
                     string last = "";
                     int count = 0;
                     StringBuilder failed = new StringBuilder();
+                    StringBuilder infoNotes = new StringBuilder();
                     if (actions != null)
                     {
                         for (int i = 0; i < actions.Count; i++)
@@ -1721,19 +2284,30 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                             CheckPause();
                             if (_stop) break;
                             SetPhase(PHASE_WORKING);
+                            string actionType = Str(act, "type").ToLowerInvariant();
                             try
                             {
                                 last = ExecuteAction(act, rect, iw, ih);
+                                AddTranscript("→ " + Trunc(last, 110));
+                                // Info actions (clipboard_get / list_windows) feed
+                                // their result back into the next user message.
+                                if (IsInfoAction(actionType))
+                                {
+                                    if (infoNotes.Length > 0) infoNotes.Append("；");
+                                    infoNotes.Append(last);
+                                }
                             }
                             catch (Exception aex)
                             {
                                 last = "动作 " + Str(act, "type") + " 失败: " + Trunc(aex.Message, 160);
+                                AddTranscript("→ " + Trunc(last, 110));
                                 if (failed.Length > 0) failed.Append("；");
                                 failed.Append(last);
                             }
                             SetStatus(StatusLine(thought, step, last));
                         }
                     }
+                    if (infoNotes.Length > 0) infoNote = infoNotes.ToString();
                     if (_stop) break;
 
                     if (failed.Length > 0)
@@ -1773,6 +2347,8 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             {
                 try { CursorHide(); } catch { }
                 _busy = false;
+                // the output card stays until × or the next task
+                _hasOutput = true;
                 SetPhase(_stop ? PHASE_IDLE : endPhase);
             }
         }
@@ -2623,6 +3199,47 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             if (err != null) throw new Exception("剪贴板写入失败: " + err.Message);
         }
 
+        // Info actions whose result is worth handing back to the model.
+        private static bool IsInfoAction(string type)
+        {
+            return type == "clipboard_get" || type == "list_windows";
+        }
+
+        // Clipboard read, also from an STA thread (WinForms Clipboard needs one).
+        private static string ReadClipboardText()
+        {
+            string text = "";
+            Exception err = null;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    for (int attempt = 0; attempt < 6; attempt++)
+                    {
+                        try
+                        {
+                            if (Clipboard.ContainsText()) text = Clipboard.GetText() ?? "";
+                            err = null;
+                            return;
+                        }
+                        catch (Exception ex)
+                        {
+                            err = ex;
+                            Thread.Sleep(60);
+                        }
+                    }
+                }
+                catch (Exception ex) { err = ex; }
+            });
+            try { t.SetApartmentState(ApartmentState.STA); } catch { }
+            t.IsBackground = true;
+            t.Name = "deepdive-clipboard-read";
+            t.Start();
+            t.Join(3000);
+            if (err != null) throw new Exception("剪贴板读取失败: " + err.Message);
+            return text;
+        }
+
         private void SleepInterruptible(int ms)
         {
             int left = ms;
@@ -2871,6 +3488,17 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                         int ms = Clamp(IntOf(act, "ms", 100), 0, 15000);
                         SleepInterruptible(ms);
                         return "wait " + ms + "ms";
+                    }
+                case "clipboard_get":
+                    {
+                        string text = ReadClipboardText();
+                        text = (text == null ? "" : text).Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+                        if (text.Length > 2000) text = text.Substring(0, 2000);
+                        return "clipboard_get: " + text;
+                    }
+                case "list_windows":
+                    {
+                        return "list_windows: " + UiAutomation.WindowTitles(15);
                     }
                 default:
                     throw new Exception("未知动作类型: " + (type.Length == 0 ? "(空)" : type));
@@ -4145,7 +4773,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
     // ---- entry point ------------------------------------------------------
     internal static class Program
     {
-        public const string VERSION = "0.5.0";
+        public const string VERSION = "0.6.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -4213,6 +4841,18 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             return v;
         }
 
+        private static bool EnvFlag(string name)
+        {
+            try
+            {
+                string v = Environment.GetEnvironmentVariable(name);
+                if (v == null) return false;
+                v = v.Trim().ToLowerInvariant();
+                return v.Length > 0 && v != "0" && v != "false" && v != "no" && v != "off";
+            }
+            catch { return false; }
+        }
+
         private static Options ParseArgs(string[] args)
         {
             Options o = new Options();
@@ -4239,6 +4879,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 else if (a == "--uia-dump") o.UiaDumpPath = val != null ? val : Next(args, ref i);
                 else if (a == "--act") o.ActPath = val != null ? val : Next(args, ref i);
                 else if (a == "--smoke") o.Smoke = true;
+                else if (a == "--voice") o.Voice = true;
                 else if (a == "--version") o.Version = true;
             }
             return o;
@@ -4408,8 +5049,16 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             // is still hidden (the hotkey is the only way to bring it up).
             IntPtr handle = form.Handle;
             if (handle == IntPtr.Zero) return 2;
-            if (opt.Smoke) form.ShowBar();
+            bool testTranscript = EnvFlag("DEEPDIVE_TEST_TRANSCRIPT");
+            if (opt.Voice)
+            {
+                // --voice: show the bar straight into the listening state.
+                form.ShowBar();
+                form.EnterListening();
+            }
+            else if (opt.Smoke || testTranscript) form.ShowBar();
             else form.HideAtStartup();
+            if (testTranscript) form.SeedTestTranscript();
             Application.Run(new ApplicationContext(form));
             return 0;
         }

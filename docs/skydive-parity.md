@@ -2,7 +2,7 @@
 
 **DeepDive = DeepSeek 版 Skydive。** 目标是把「看见屏幕 + 自己的鼠标键盘」这套能力搬进 DeepSeek Harness，**功能同构、代码异构**。
 
-本页对照的是 **DeepDive Overlay 0.5.0**（Skydive 样式游标伴随窗、真正独立的指针、Skydive 同款命令条都是这一版进来的；「自己的光标」雏形与 UI Automation 从 0.4.0 起）。
+本页对照的是 **DeepDive Overlay 0.6.0**（语音聆听 UI、输出卡 + 转录、Esc 层级、Ctrl+Alt+Esc 与两个信息动作是这一版进来的；Skydive 样式游标伴随窗、真正独立的指针、Skydive 同款命令条从 0.5.0 起；「自己的光标」雏形与 UI Automation 从 0.4.0 起）。
 
 Skydive 一列的依据是它的公开介绍页与帮助页（2026-12 读取），只引用它自己公开描述的行为：
 
@@ -31,12 +31,18 @@ Skydive 是 **OpenAI 的产品名**，本项目只在描述里提及，不拿它
 | **运行位置** | ChatGPT 桌面端内置（Mac / Windows，侧边栏进入；Mac 需要 macOS 26 及以上），是否可用取决于套餐/席位与地区 | DSH 进程内的 Node ESM 插件（`lib/`）+ 一个本机 C# host 子进程（`host/DeepDiveHost.exe`）。**Windows only**，不需要 ChatGPT，host 也不出网；**overlay** 是另一个独立的 WinForms 进程（`DeepDiveOverlay.exe`），直连模型 API（见 overlay 一行） |
 | **模型** | OpenAI 的模型，设置里可选模型速度（Default / Fastest） | 不绑定模型：**DSH 当前会话用哪个模型，就是哪个模型**驱动这些工具。DeepDive 只出工具，推理归 DSH 会话里的那个模型 |
 | **录制** | 帮助页里没有录制 / 回放功能；数据声明里写明不留存视频与音频数据 | **不录屏、不回放、不产出 GIF/MP4**；`look` 只回一帧 JPEG，`wait` 只回 `changed` + `diff_percent` |
-| **呼出方式 / 悬浮条 / 边说边动 / 随时补充指令 / 随时 Stop / 你一动手它就暂停** | 快捷键唤出桌面上的小条，说一句或打一句它就开始动手；干活时可以随时插话补充；**Stop** 立刻停手；你动鼠标或打字会让它暂停 | **DeepDive Overlay**（`deepdive overlay`，[overlay.md](overlay.md)）：屏幕顶部**560×56 深玻璃胶囊 + 40 高状态药丸**（圆角 28 / 20，`#272727`，caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 麦克风钮、38 白圆停止钮）；**Ctrl+Alt+Space** 主热键（Ctrl+Space 空闲时也注册）唤出 → 打字或按 `🎙` 说话 → 每步截图 + 控件树摘要问模型，UIA / `PostMessage` 动手、自己的蓝色指针跟着动作滑（0.5.0）→ 干活时再敲一句即作为「用户补充」注入下一步 → **Esc** / **Ctrl+Alt+Q** / 「停止」按钮立刻停 → **你一动鼠标它就暂停**，手停 700 ms 再继续。可拖动记忆位置、`Ctrl+=/-/0` 缩放 0.7–1.6；走 DSH 同一份 `opencode-go` 凭据直连模型；语音是 `System.Speech` best-effort |
+| **呼出方式 / 悬浮条 / 边说边动 / 随时补充指令 / 随时 Stop / 你一动手它就暂停** | 快捷键唤出桌面上的小条，说一句或打一句它就开始动手；干活时可以随时插话补充；**Stop** 立刻停手；你动鼠标或打字会让它暂停 | **DeepDive Overlay**（`deepdive overlay`，[overlay.md](overlay.md)）：屏幕顶部**560×56 深玻璃胶囊 + 40 高状态药丸**（圆角 28 / 20，`#272727`，caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 麦克风钮、38 白圆停止钮）；**Ctrl+Alt+Space** 主热键（Ctrl+Space 空闲时也注册）唤出 → 打字或按 `🎙` 说话 → 每步截图 + 控件树摘要问模型，UIA / `PostMessage` 动手、自己的蓝色指针跟着动作滑（0.5.0）→ 干活时再敲一句即作为「用户补充」注入下一步 → **Esc** / **Ctrl+Alt+Q** / 「停止」按钮立刻停 → **你一动鼠标它就暂停**，手停 700 ms 再继续。可拖动记忆位置、`Ctrl+=/-/0` 缩放 0.7–1.6；走 DSH 同一份 `opencode-go` 凭据直连模型；语音是 `System.Speech` best-effort（聆听 UI 见下一行） |
+| **语音聆听 UI（0.6.0）** | 「语音或打字二选一」、麦克风可静音、Mac 上 Cmd+D 切语音 / 打字（公开页没有描述聆听态的视觉） | 聆听态那一行：左 `I'm all ears…`（17pt semibold）+ 中间实时识别片段（16pt，满 12 字只留最新 11 字）+ 右 **6 根音量柱**（3.5 DIP 宽、间距 3、围绕中线 **4–26 DIP** 高，`breath` 呼吸 0.14–0.28 + `ripple` 涟漪 + `loud` 音量，`AudioLevelUpdated` 的 0–100 经 **0.12 s** 缓出），胶囊**底边**一条主题色辉光（`min(1, level×15.5/12)`，3 层圆角矩形近似、裁剪在胶囊内）。`DictationGrammar` + `RecognizeAsync(Multiple)`；`SpeechHypothesized` 更新片段、`SpeechRecognized` 直接提交；**片段 ≥2 字稳定 1.2 s 就自动开工**（边听边干）；`--voice` 启动即进聆听态；没识别器时状态行 `本机没有可用的语音识别` |
+| **输出卡 + 转录（0.6.0）** | 公开页只写「任务完成后会告诉你结果」与 **Stop**；输出卡的形态与转录未公开 | 40 高状态药丸**就是输出卡**：阶段符号 **`✦`** 运行 / **`⇥`** 排队·暂停 / **`⚠`** 失败 / **`✓`** 完成；运行中文字白 0.45 加一道 96 DIP 白带每 **1.8 s** 从左扫到右；跑完右侧多一枚 **40 圆 `×`**（点它收起本次输出、回 idle 行）。**点胶囊主体**展开「`输出`」转录卡：面板向下 **+300 DIP**（顶边与水平中心不动）、卡片 ≤**230** DIP 高、清单先算装得下几行再画**最新那一屏**；转录来自循环流水 —— 每步 `思考: <thought≤140>`、每个动作 `→ <结果≤110>`，FIFO 保留 **200 行**；任务结束后输出卡一直留着，直到 `×` 或下一次任务开始 |
+| **Esc 的层级（0.6.0）** | Mac 上「1 秒内按两次 Esc」= Stop；帮助页没有描述 Esc 的分层 | 单次 Esc **一次一层**，顺序固定：**聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。Esc 走 `ProcessCmdKey`（面板有焦点时生效）；跑完的输出卡在收起面板时保留 |
+| **Ctrl+Alt+Esc（0.6.0）** | 帮助页只写 **Stop** 按钮 / 侧边栏 Stop Skydive / Mac 双击 Esc | DeepDive 的全局急停是两条并列别名：**Ctrl+Alt+Q** 与 **Ctrl+Alt+Esc**（`RegisterHotKey(MOD_CONTROL\|MOD_ALT)`，占不到键位就静默失败并记在 `overlay-hotkey.txt`）。两者都走 `PanicStop()`：**先停聆听、再停任务**；Ctrl+Alt+Q 另有 50 ms 的 `GetAsyncKeyState` 轮询兜底 |
+| **会操作电脑 · 读剪贴板（0.6.0）** | 「找到控件」并替你完成任务；剪贴板读取未公开 | `{"type":"clipboard_get"}`：STA 线程 `Clipboard.ContainsText/GetText`，换行折成空格、两端 Trim，**≤2000 字符** → `clipboard_get: <text>`；结果以 `上一步结果: …`（≤1200 字符）写进下一步的说明里（`--act` 直接打印 `ok: clipboard_get: …`） |
+| **会操作电脑 · 列窗口（0.6.0）** | 同上，窗口枚举未公开 | `{"type":"list_windows"}`：`UiAutomation.WindowTitles(15)` → `list_windows: a \| b \| c`，最多 **15** 个可见顶层窗口标题；同一轮多个信息动作的结果用 `；` 串起来，整串 **≤1200 字符** 写进下一步的 `上一步结果: …`（普通 `click` / `type` 的结果不回灌） |
 
 ## 2. 能力边界（有意留白的六项）
 
 - **不录屏 / 不回放**：DeepDive 只做「看一眼 + 动手」，没有录像、没有时间线回放。
-- **语音只在 overlay 里做 best-effort**：`look`/`act`/`wait`/`arm` 工具侧不碰麦克风；说话可由 DSH 自己的语音输入或 overlay 的 `🎙`（Windows 自带 `System.Speech`，zh-CN 优先）承担，没有可用识别器时状态行提示「本机没有可用的语音识别」。
+- **语音只在 overlay 里做 best-effort**：`look`/`act`/`wait`/`arm` 工具侧不碰麦克风；说话可由 DSH 自己的语音输入或 overlay 的 `🎙`（Windows 自带 `System.Speech`，zh-CN 优先）承担，没有可用识别器时状态行提示「本机没有可用的语音识别」。0.6.0 的聆听态（`I'm all ears…` + 6 根音量柱 + 底边辉光）与「片段 ≥2 字稳定 1.2 s 自动开工」都在这一侧；`--voice` 是 exe 自己的启动 flag。
 - **控件级操作靠系统的 UI Automation**：只读**前台窗口**的 `ControlView` 子树，≤40 行 / ≤1600 字符 / ≤400 个 descendant，超了截断；`IsOffscreen` 的元素忽略。画布、自绘界面、游戏里没有带名字的控件，只能回到像素坐标。UIA 读不到时那一段只是一行 `[UI] (不可用: …)`，任务照常继续。
 - **独立指针有三级路径**：UIA 模式只覆盖普通左键单击；右键 / 多击 / 控件不支持时落到 `PostMessage`；窗口消息也不接受时才短暂借用真实指针并立刻还原（`real`）。`move` 只动 overlay 自己的指针，**指针只在 overlay**（`deepdive_act` 工具侧没有）。
 - **只做 Windows**：这一版只实现 Windows host（`csc.exe` + Win32）；架构上插件层与平台无关，但 host 是纯 Windows。
@@ -59,7 +65,7 @@ Skydive 是 **OpenAI 的产品名**，本项目只在描述里提及，不拿它
 
 对照表只写对方**公开页面上写明的行为**。对方的帮助页改了，这一列就跟着改；本项目单方面的能力变化只动 DeepDive 列。新增能力时：
 
-1. 先在 [SPEC.md](../SPEC.md)（工具 / host 协议）或 [overlay/SPEC.md](../overlay/SPEC.md)、[overlay/SPEC2.md](../overlay/SPEC2.md)、[overlay/SPEC3.md](../overlay/SPEC3.md)、[overlay/SPEC4.md](../overlay/SPEC4.md)（overlay 行为）里落字段，
+1. 先在 [SPEC.md](../SPEC.md)（工具 / host 协议）或 [overlay/SPEC.md](../overlay/SPEC.md)、[overlay/SPEC2.md](../overlay/SPEC2.md)、[overlay/SPEC3.md](../overlay/SPEC3.md)、[overlay/SPEC4.md](../overlay/SPEC4.md)、[overlay/SPEC5.md](../overlay/SPEC5.md)（overlay 行为）里落字段，
 2. 再回来补这一行对照，
 3. 最后在 README 的特性列表里加一条。
 

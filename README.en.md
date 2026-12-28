@@ -28,6 +28,10 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 
 ![The DeepDive overlay bar](assets/overlay.png)
 
+![The listening state: I'm all ears… + 6 level bars + the accent glow on the capsule's bottom edge](assets/voice.png)
+
+![The output card (✓ 完成: … with its × disc) and the expanded 输出 transcript card](assets/transcript.png)
+
 | You | It |
 | --- | --- |
 | Press **Ctrl+Alt+Space** (the primary chord; Microsoft Pinyin owns plain Ctrl+Space) | A command bar appears at the top centre of the screen (560×56 capsule + 40-high status pill, top-most, borderless, no taskbar entry) with the text box focused; press again to hide. Ctrl+Space is registered too when it is free |
@@ -36,10 +40,10 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 | How it clicks | UIA patterns first (`Invoke` / `Toggle` / `SelectionItem` / `Expand`, `SetFocus` for Edit / Document) → `PostMessage` mouse messages → only then a brief real-pointer borrow (`SetCursorPos` + `SendInput`) that is restored at once; the result carries `[uia\|post\|real]`. `move` only moves the overlay's own pointer; `scroll` / `drag` try `PostMessage` first |
 | Acting on controls | Each step it also gets a **control-tree digest** of the foreground window (≤40 lines), so it can click a button by name, fill a text box, bring a window to the front, launch a program or paste a block of text |
 | Type another line while it works | That line is queued as a **mid-flight instruction** and injected into the next model step (`用户补充: …`) — no need to wait for it to stop |
-| Press **Esc** / **Ctrl+Alt+Q** / the **停止** button | Esc stops a running task, or hides the idle bar; `Ctrl+Alt+Q` is the global panic key (polled every 50 ms); the stop button does the same |
+| Press **Esc** | One layer at a time: **listening → stop listening; task running → stop it; output card expanded → collapse it; otherwise → hide the bar**. The global panic chords are **Ctrl+Alt+Q** / **Ctrl+Alt+Esc** (two side-by-side aliases, stopping listening and the task); the **停止** button does the same |
 | Move your own mouse | It **pauses** — the status line says `已暂停（检测到你动了鼠标）` — and resumes once your hand has been still for 700 ms (the test is whether you are moving it, not where it sits) |
 | Zoom / move the bar | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom the whole panel 0.7–1.6; drag the background to move it. Position and scale persist in `%USERPROFILE%\.deepdive\overlay-pos.txt` / `overlay-scale.txt` |
-| It finishes | Status line: `完成: <its one-line summary>` |
+| It finishes | The status line becomes the **output card**: `✓ 完成: <its one-line summary>` with a **40-dip round `×`** on the right; the `×` dismisses this output, the **pill body** expands the `输出` transcript card (≤230 dip, the last 200 lines of `思考:` / `→ action result`), and clicking again collapses it |
 
 ![DeepDive's own pointer: a tail-less blue pointer with a DeepDive name tag](assets/cursor.png)
 
@@ -47,7 +51,15 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 node bin/deepdive.mjs overlay                                   # start (builds once if the exe is missing or stale, ~1 s)
 node bin/deepdive.mjs overlay --check                           # print the resolved config JSON (API key masked), no window
 node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; also --hotkey ctrl+alt+space, --max-width N
+.\overlay\bin\DeepDiveOverlay.exe --voice                        # start straight into the listening state (--voice is an exe flag)
 ```
+
+**New in overlay 0.6.0**:
+
+- **Voice listening state** — press 🎙 (or start with `--voice`) to listen: the input row reads `I'm all ears…` (17pt semibold) on the left, the live hypothesis sits in the middle (16pt; once 12 characters accumulate only the newest 11 are kept), and on the right a **6-bar level meter** (3.5 DIP wide, 3 DIP apart, centred on the midline, **4–26 DIP** tall): `breath = 0.14 + 0.14·(0.5+0.5·sin(2.2t+0.8i))`, `ripple = 0.5+0.5·sin(6t+1.1i)`, `loud = max(0,(sample−0.12)/0.88)`, `v = min(1, breath + loud·profile[i]·(0.7+0.3·ripple))`, `h = 4 + 22·v` with `profile = 0.55 / 0.85 / 1.0 / 0.92 / 0.72 / 0.5`; `sample` comes from `AudioLevelUpdated` (0–100 → 0–1) with a **0.12 s ease-out**. A themed **accent glow** runs along the capsule's bottom edge (`min(1, level×15.5/12)`, clipped inside the capsule). Recognition is `DictationGrammar` + `RecognizeAsync(Multiple)`: `SpeechHypothesized` updates the snippet, `SpeechRecognized` submits the final text (queued as `用户补充` while a task runs). **It starts working while you are still talking** — a snippet of ≥2 characters that stays unchanged for **1.2 s** is submitted as the task and listening stops.
+- **Output card + transcript** — the 40-dip status pill *is* the output card: phase glyphs **`✦`** running / **`⇥`** queued / **`⚠`** failed / **`✓`** done, and while running the text sits at white 0.45 with a 96-DIP band sweeping left→right every **1.8 s**. Once the run ends a **40-dip round `×`** appears on the right (it dismisses this output and returns to the idle line); clicking the **pill body** expands the `输出` transcript card (panel grows **+300 DIP** downward, card ≤**230** high, top edge and horizontal centre stay put, auto-scrolled to the newest). The transcript is the loop's own step log — `思考: <thought≤140>` per step plus `→ <action result≤110>` — keeping the last **200 lines**. The output card stays until `×` or the next task.
+- **Esc layering** — **listening → stop listening; task running → stop the task; output card expanded → collapse; otherwise → hide the bar**. **Ctrl+Alt+Esc** joins Ctrl+Alt+Q as a global panic alias (both stop listening, then the task).
+- **Two info actions** — `{"type":"clipboard_get"}` (clipboard text on an STA thread, newlines folded to spaces, ≤2000 chars → `clipboard_get: <text>`) and `{"type":"list_windows"}` (up to 15 visible top-level window titles → `list_windows: a | b | c`). Their results are fed back to the model in the **next** step's message as **`上一步结果: …`** (≤1200 chars, several results joined with `；`); ordinary action results are not.
 
 **New in overlay 0.5.0**:
 
@@ -76,7 +88,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; 
 **The DSH tools (`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`) are the programming interface for agents; the overlay is the path for people.**
 Both read the same DSH credentials (`opencode-go` baseURL + API key): the overlay posts straight to `POST {baseURL}/chat/completions` and does not go through a DSH session.
 
-Window, hotkeys, the loop protocol (the JSON the model returns), **the cursor companion and independent pointer (0.5.0)**, command-bar metrics, UI Automation, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
+Window, hotkeys, the loop protocol (the JSON the model returns), **the cursor companion and independent pointer (0.5.0)**, **voice listening / output card and transcript / Esc layering / info actions (0.6.0)**, command-bar metrics, UI Automation, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
 The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
 
 ## Quick start
@@ -162,7 +174,7 @@ Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (sta
 
 - **Windows only**: the native host needs .NET Framework 4.x `csc.exe` and Win32.
 - **No recording or playback**: no GIF/MP4, no replay.
-- **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
+- **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. Since 0.6.0 there is a listening-state UI (`I'm all ears…` + 6 level bars + a bottom-edge glow), a snippet of ≥2 characters that holds still for 1.2 s starts the task on its own, and `--voice` starts straight into listening. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
 - **UIA reads the foreground window only**: the digest is capped at 40 lines / 1600 chars and 400 descendants, then truncated (`…（已截断）`); if UIA fails the whole section is one `[UI] (不可用: …)` line. Canvas, custom-drawn and game UIs have no named controls — pixel coordinates remain the fallback.
 - **The independent pointer has three tiers**: UIA patterns cover a plain left click only; right/multi-click or pattern-less controls fall to `PostMessage`, and when window messages are not accepted it briefly borrows the real pointer and restores it at once.
 - **Fixed command-bar theme**: DeepSeek tint `#4D6BFA`, no theme/skin switch; zoom 0.7–1.6 and a draggable, remembered position.
