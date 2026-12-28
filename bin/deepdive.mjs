@@ -583,14 +583,15 @@ const OVERLAY_USAGE = `DeepDive Overlay — 屏幕顶部的小条（Skydive 手�
 
 选项:
   --model ID       模型 id（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
-  --hotkey KEY     唤出热键（默认 ctrl+space；支持 ctrl/alt/shift/win + a-z 0-9 space f1-f12 enter）
+  --hotkey KEY     唤出热键（默认 ctrl+alt+space；Ctrl+Space 也会注册；支持 ctrl/alt/shift/win + a-z 0-9 space f1-f12 enter）
   --max-width N    截图最大宽度（像素，默认 1280）
+  --voice          启动后直接进入语音聆听态（I'm all ears…）
   --check          只跑 DeepDiveOverlay.exe --print-config 打印解析后的配置 JSON（key 打码），不开窗、不调模型
   --help, -h       这份帮助
 
 启动后:
-  Ctrl+Space 唤出/收起 · Enter 开始（或给正在干活的它补一句）· Esc Esc / Ctrl+Alt+Q / 「停止」立刻停 ·
-  你一动鼠标它就暂停。缺 exe 或源码更新时会先调 overlay/build.mjs 的 buildOverlay() 编一次。
+  Ctrl+Alt+Space 唤出/收起 · Enter 开始（或给正在干活的它补一句）· Esc 分层停 ·
+  Ctrl+Alt+Q / Ctrl+Alt+Esc / 「停止」急停 · 你一动鼠标它就暂停。缺 exe 或源码更新时会先调 overlay/build.mjs 的 buildOverlay() 编一次。
 
 配置解析顺序: flags → DEEPDIVE_* 环境变量 → DSH 的 opencode-go 凭据 → 默认值。
 `;
@@ -674,7 +675,7 @@ async function cmdOverlay(argv) {
   }
   const { opts, pos } = parseCli(argv, {
     values: ["model", "hotkey", "max-width"],
-    flags: ["check"],
+    flags: ["check", "voice"],
   });
   if (pos.length) throw new UsageError(`overlay 不接收位置参数: ${pos.join(" ")}`);
 
@@ -690,6 +691,7 @@ async function cmdOverlay(argv) {
   if (opts["max-width"] !== undefined) {
     exeArgs.push("--max-width", String(toInt(opts["max-width"], "max-width", 16, 8192)));
   }
+  if (opts.voice) exeArgs.push("--voice");
 
   // Missing or stale exe: buildOverlay() compiles it (and skips when the exe is fresh).
   const exe = await resolveOverlayExe();
