@@ -52,6 +52,10 @@ namespace DeepDive
         public bool Smoke;
         public bool Version;
         public bool Voice;
+        // SPEC6: --show <state> [--show-ms <ms>] puts the bar into one visual
+        // state (no model call) and exits after the timer.
+        public string Show;
+        public int ShowMs;
     }
 
     // ---- resolved configuration -------------------------------------------
@@ -286,6 +290,19 @@ namespace DeepDive
             }
             c.InstructionsPath = InstructionsFile();
 
+            // 1b. Agent card settings files (SPEC6): ~/.deepdive/model.txt and
+            // ~/.deepdive/speed.txt beat the environment, flags still win.
+            string mf = ModelFile();
+            string mv = ReadSetting(mf);
+            if (mv != null) { c.Model = mv; c.ModelSource = mf; }
+            string sf = SpeedFile();
+            string sv = ReadSetting(sf);
+            if (sv != null)
+            {
+                ApplyActionSpeed(c, sv);
+                c.ActionSpeedSource = sf;
+            }
+
             // 1. flags
             if (opt != null)
             {
@@ -306,6 +323,66 @@ namespace DeepDive
             c.ActionSpeed = "balanced";
             c.ActionDelayMs = 80;
             c.ClickHoldMs = 15;
+        }
+
+        // Public wrapper for the Agent card: writes _cfg.ActionDelayMs /
+        // ClickHoldMs in place, so a running bar picks the new pace up at the
+        // next action without a restart.
+        public static void SetActionSpeed(Config c, string name)
+        {
+            if (c == null) return;
+            ApplyActionSpeed(c, name);
+        }
+
+        private static string UserHome()
+        {
+            string up = Env("USERPROFILE");
+            if (up == null || up.Length == 0) up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return up == null ? "" : up;
+        }
+
+        public static string ModelFile()
+        {
+            string up = UserHome();
+            return up.Length == 0 ? "" : Path.Combine(Path.Combine(up, ".deepdive"), "model.txt");
+        }
+
+        public static string SpeedFile()
+        {
+            string up = UserHome();
+            return up.Length == 0 ? "" : Path.Combine(Path.Combine(up, ".deepdive"), "speed.txt");
+        }
+
+        // First non-empty, non-comment line; null when the file is missing or blank.
+        public static string ReadSetting(string path)
+        {
+            try
+            {
+                if (path == null || path.Length == 0) return null;
+                if (!File.Exists(path)) return null;
+                string[] lines = File.ReadAllLines(path, Encoding.UTF8);
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    string t = lines[i] == null ? "" : lines[i].Trim();
+                    if (t.Length == 0) continue;
+                    if (t.StartsWith("#", StringComparison.Ordinal)) continue;
+                    return t;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static void WriteSetting(string path, string value)
+        {
+            try
+            {
+                if (path == null || path.Length == 0) return;
+                string dir = Path.GetDirectoryName(path);
+                if (dir != null && dir.Length > 0 && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(path, (value == null ? "" : value) + "\n", new UTF8Encoding(false));
+            }
+            catch { }
         }
 
         // %USERPROFILE%\.deepdive\instructions.md — re-read at every task start.
@@ -634,6 +711,32 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private int _lastSysX;
         private int _lastSysY;
         private bool _hasLastSys;
+        // ---- SPEC6: idle pill row / Agent card / tray / --show ------------
+        private Font _fontPill;        // 16pt semibold model capsule
+        private Font _fontPillSmall;   // 13pt hotkey capsule
+        private List<IdlePill> _idlePills;
+        private string _shapeKey;
+        private long _statusUntil;     // timed status (ms on _clock); 0 = none
+        private AgentCardWindow _card;
+        private int _cardClosedTick;
+        private bool _showMode;
+        private System.Windows.Forms.Timer _showTimer;
+
+        internal const int PILL_KIND_MODEL = 0;
+        internal const int PILL_KIND_HOTKEY = 1;
+        internal const int PILL_KIND_GEAR = 2;
+        internal const int PILL_KIND_WARN = 3;
+        private const int PILL_H_DIP = 40;
+        private const int PILL_GAP_DIP = 8;
+        private const int PILL_PAD_DIP = 18;
+        private const int GEAR_DIP = 40;
+
+        internal sealed class IdlePill
+        {
+            public int Kind;
+            public string Text;
+            public RectangleF R;
+        }
 
         public OverlayForm(Config cfg, bool smoke) : this(cfg, smoke, false)
         {
@@ -655,6 +758,11 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             AutoScaleMode = AutoScaleMode.None;
             BackColor = ColBg;
             KeyPreview = true;
+            // The bar repaints at ~20 fps while listening / running; without a
+            // back buffer every Invalidate() flashes the whole rounded window.
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.UserPaint, true);
+            DoubleBuffered = true;
             Text = "DeepDive Overlay";
             Font = PickFont("Microsoft YaHei UI", 9f);
             _dpi = DetectDpi();
@@ -905,7 +1013,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             MouseMove += OnBarMouseMove;
             MouseUp += OnBarMouseUp;
 
-            _statusText = "就绪 · " + DisplayHotkey(_cfg.Hotkey);
+            // SPEC6: idle clears the status text so the pill row takes over.
+            _statusText = "";
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 50;
@@ -925,7 +1034,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             // 30 Hz repaint clock: the listening level meter and the running
             // shimmer both move, everything else stays still.
             _animTimer = new System.Windows.Forms.Timer();
-            _animTimer.Interval = 33;
+            _animTimer.Interval = 50;
             _animTimer.Tick += OnAnimTick;
             _animTimer.Start();
         }
@@ -954,6 +1063,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 _fontHyp = UiFont(16f, false);
                 _fontCardHead = UiFont(12f, true);
                 _fontCardLine = UiFont(12f, false);
+                _fontPill = UiFont(16f, true);
+                _fontPillSmall = UiFont(13f, false);
+                _idlePills = null;
 
                 _input.Font = fIn;
                 _input.BackColor = ColBg;
@@ -974,18 +1086,61 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 _micBtn.SetBounds(capX + S(464), capY + S(9), S(BTN_DIP), S(BTN_DIP));
                 _stopBtn.SetBounds(capX + S(514), capY + S(9), S(BTN_DIP), S(BTN_DIP));
 
-                // The window is the three pills: capsule + status row, plus the
-                // transcript card while it is expanded.
-                using (GraphicsPath a = Gfx.RoundRect(new RectangleF(capX, capY, S(CAP_W_DIP), S(CAP_H_DIP)), S(28)))
-                using (GraphicsPath b = Gfx.RoundRect(new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP)), S(20)))
+                // The window is the three pills: capsule + status row (or the
+                // idle pill row, SPEC6), plus the transcript card while expanded.
+                _shapeKey = null;
+                ApplyRegion();
+            }
+            finally { _layingOut = false; }
+            Invalidate(true);
+        }
+
+        // ---- SPEC6: window shape -------------------------------------------
+        // Rebuilt whenever the row it shows changes (idle pills vs status pill).
+        // Only assigns Region when the shape actually changed: a Region swap
+        // repaints the whole window.
+        private void ApplyRegion()
+        {
+            if (_input == null) return;
+            string key = ShapeKey();
+            if (key == _shapeKey) return;
+            _shapeKey = key;
+            try
+            {
                 using (GraphicsPath both = new GraphicsPath())
                 {
-                    both.AddPath(a, false);
-                    both.AddPath(b, false);
+                    using (GraphicsPath a = Gfx.RoundRect(
+                        new RectangleF(S(CAP_X_DIP), S(CAP_Y_DIP), S(CAP_W_DIP), S(CAP_H_DIP)), S(28)))
+                        both.AddPath(a, false);
+                    if (IdleRowActive())
+                    {
+                        List<IdlePill> pills = LayoutIdleRow();
+                        for (int i = 0; i < pills.Count; i++)
+                        {
+                            RectangleF rr = pills[i].R;
+                            if (pills[i].Kind == PILL_KIND_GEAR)
+                            {
+                                using (GraphicsPath d = new GraphicsPath())
+                                {
+                                    d.AddEllipse(rr);
+                                    both.AddPath(d, false);
+                                }
+                            }
+                            else
+                            {
+                                using (GraphicsPath p = Gfx.RoundRect(rr, rr.Height / 2f))
+                                    both.AddPath(p, false);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        using (GraphicsPath b = Gfx.RoundRect(StatusRect(), S(20)))
+                            both.AddPath(b, false);
+                    }
                     if (_expanded)
                     {
-                        RectangleF cr = TranscriptCardRect();
-                        using (GraphicsPath c = Gfx.RoundRect(cr, S(20)))
+                        using (GraphicsPath c = Gfx.RoundRect(TranscriptCardRect(), S(20)))
                             both.AddPath(c, false);
                     }
                     Region oldRegion = Region;
@@ -994,8 +1149,178 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     if (oldRegion != null) { try { oldRegion.Dispose(); } catch { } }
                 }
             }
-            finally { _layingOut = false; }
-            Invalidate(true);
+            catch (Exception ex) { Diag.Log("region", ex); }
+        }
+
+        private string ShapeKey()
+        {
+            return (IdleRowActive() ? "I" : "S") + (_expanded ? "E" : "-");
+        }
+
+        // The idle pill row replaces the status pill when nothing is running,
+        // no output card is up and no transient status message is showing.
+        private bool IdleRowActive()
+        {
+            if (_listening || _busy || _hasOutput) return false;
+            if (_phase != PHASE_IDLE) return false;
+            return _statusText == null || _statusText.Length == 0;
+        }
+
+        // ---- SPEC6: idle pill row layout -----------------------------------
+        // 40-DIP pills, 8 DIP apart, centred inside the 560 DIP status strip:
+        // model capsule | hotkey capsule | 40 round gear disc (| ⚠ 未配置).
+        private List<IdlePill> LayoutIdleRow()
+        {
+            if (_idlePills != null) return _idlePills;
+            List<IdlePill> list = new List<IdlePill>();
+            _idlePills = list;
+            if (_fontPill == null || _fontPillSmall == null) return list;
+
+            string model = _cfg.Model == null || _cfg.Model.Length == 0 ? "(未配置)" : _cfg.Model;
+            string hot = "\u2318 " + DisplayHotkey(_cfg.Hotkey);
+            string modelText = "\u25C8 " + model;
+            bool warn = _cfg.ApiKey == null || _cfg.ApiKey.Length == 0 || _cfg.Model == null || _cfg.Model.Length == 0;
+
+            float wModel, wHot, wWarn = 0f;
+            try
+            {
+                float dpi = 96f * (_dpi <= 0.1f ? 1f : _dpi);
+                using (Bitmap bmp = new Bitmap(4, 4))
+                {
+                    bmp.SetResolution(dpi, dpi);
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    using (StringFormat sf = StringFormat.GenericTypographic)
+                    {
+                        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        wModel = g.MeasureString(modelText, _fontPill, 4096, sf).Width;
+                        wHot = g.MeasureString(hot, _fontPillSmall, 4096, sf).Width;
+                        if (warn) wWarn = g.MeasureString("\u26A0 未配置", _fontPillSmall, 4096, sf).Width;
+                    }
+                }
+            }
+            catch { wModel = S(220); wHot = S(150); }
+
+            float pad = S(PILL_PAD_DIP);
+            float gap = S(PILL_GAP_DIP);
+            float h = S(PILL_H_DIP);
+            float wM = wModel + pad * 2f;
+            float wH = wHot + pad * 2f;
+            float wG = S(GEAR_DIP);
+            float wW = warn ? wWarn + pad * 2f : 0f;
+            float total = wM + gap + wH + gap + wG + (warn ? gap + wW : 0f);
+
+            float avail = S(STAT_W_DIP);
+            if (total > avail)
+            {
+                // Shrink the model capsule first (its text gets ellipsised in paint).
+                wM -= (total - avail) + 2f;
+                if (wM < S(90)) wM = S(90);
+                total = wM + gap + wH + gap + wG + (warn ? gap + wW : 0f);
+            }
+
+            float x = S(STAT_X_DIP) + (avail - total) / 2f;
+            float y = S(STAT_Y_DIP);
+            if (x < S(STAT_X_DIP)) x = S(STAT_X_DIP);
+
+            IdlePill m = new IdlePill();
+            m.Kind = PILL_KIND_MODEL;
+            m.Text = modelText;
+            m.R = new RectangleF(x, y, wM, h);
+            list.Add(m);
+            x += wM + gap;
+
+            IdlePill k = new IdlePill();
+            k.Kind = PILL_KIND_HOTKEY;
+            k.Text = hot;
+            k.R = new RectangleF(x, y, wH, h);
+            list.Add(k);
+            x += wH + gap;
+
+            IdlePill gear = new IdlePill();
+            gear.Kind = PILL_KIND_GEAR;
+            gear.R = new RectangleF(x, y, wG, h);
+            list.Add(gear);
+            x += wG + gap;
+
+            if (warn)
+            {
+                IdlePill p = new IdlePill();
+                p.Kind = PILL_KIND_WARN;
+                p.Text = "\u26A0 未配置";
+                p.R = new RectangleF(x, y, wW, h);
+                list.Add(p);
+            }
+            return list;
+        }
+
+        // ---- SPEC6: idle pill row paint ------------------------------------
+        private void PaintIdleRow(Graphics g)
+        {
+            List<IdlePill> pills = LayoutIdleRow();
+            for (int i = 0; i < pills.Count; i++)
+            {
+                IdlePill p = pills[i];
+                if (p.Kind == PILL_KIND_GEAR)
+                {
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(30, 255, 255, 255)))
+                        g.FillEllipse(b, p.R);
+                    using (Pen pen = new Pen(Color.FromArgb(26, 255, 255, 255), 1f))
+                        g.DrawEllipse(pen, p.R);
+                    PaintGear(g, p.R);
+                    continue;
+                }
+                using (GraphicsPath path = Gfx.RoundRect(p.R, p.R.Height / 2f))
+                {
+                    using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, path);
+                    using (Pen pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f)) g.DrawPath(pen, path);
+                }
+                if (p.Kind == PILL_KIND_GEAR) continue;
+                Font f = p.Kind == PILL_KIND_MODEL ? _fontPill : _fontPillSmall;
+                if (f == null) continue;
+                Color c = p.Kind == PILL_KIND_MODEL ? ColText : ColMuted;
+                if (p.Kind == PILL_KIND_WARN) c = Color.FromArgb(0xE0, 0xB3, 0x4A);
+                using (SolidBrush b = new SolidBrush(c))
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    sf.LineAlignment = StringAlignment.Center;
+                    sf.Alignment = StringAlignment.Center;
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    RectangleF tr = new RectangleF(p.R.X + S(10), p.R.Y, p.R.Width - S(20), p.R.Height);
+                    g.DrawString(p.Text ?? "", f, b, tr, sf);
+                }
+            }
+        }
+
+        // 8-tooth gear in the middle of the 40 DIP disc: ring + teeth.
+        private void PaintGear(Graphics g, RectangleF r)
+        {
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            float rad = r.Width * 0.20f;
+            float hole = rad * 0.44f;
+            Color c = Color.FromArgb(0xE0, 0xE6, 0xE6, 0xE6);
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                for (int i = 0; i < 8; i++)
+                {
+                    GraphicsState st = g.Save();
+                    try
+                    {
+                        g.TranslateTransform(cx, cy);
+                        g.RotateTransform(i * 45f);
+                        float tw = rad * 0.34f, th = rad * 0.44f;
+                        g.FillRectangle(b, -tw / 2f, -rad - th * 0.62f, tw, th);
+                    }
+                    finally { g.Restore(st); }
+                }
+                using (GraphicsPath ring = new GraphicsPath(FillMode.Alternate))
+                {
+                    ring.AddEllipse(cx - rad, cy - rad, rad * 2f, rad * 2f);
+                    ring.AddEllipse(cx - hole, cy - hole, hole * 2f, hole * 2f);
+                    g.FillPath(b, ring);
+                }
+            }
         }
 
         private void PlaceInitial()
@@ -1061,7 +1386,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_listening) PaintListenRow(g, cap);
             else PaintInputRow(g);
 
-            PaintStatus(g);
+            if (IdleRowActive()) PaintIdleRow(g);
+            else PaintStatus(g);
             if (_expanded) PaintTranscript(g);
         }
 
@@ -1402,9 +1728,25 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private void OnBarMouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
-            // The output card's × disc and body take precedence over dragging.
-            if (_hasOutput && DiscRect().Contains(e.Location)) { DismissOutput(); return; }
-            if (StatusRect().Contains(e.Location)) { ToggleTranscript(); return; }
+            // SPEC6 idle row: model capsule opens the Agent card, gear opens the
+            // instructions file; the hotkey pill just drags the bar.
+            if (IdleRowActive())
+            {
+                List<IdlePill> pills = LayoutIdleRow();
+                for (int i = 0; i < pills.Count; i++)
+                {
+                    if (!pills[i].R.Contains(e.Location)) continue;
+                    if (pills[i].Kind == PILL_KIND_MODEL) { ToggleAgentCard(); return; }
+                    if (pills[i].Kind == PILL_KIND_GEAR) { OpenInstructions(); return; }
+                    break;
+                }
+            }
+            else
+            {
+                // The output card's × disc and body take precedence over dragging.
+                if (_hasOutput && DiscRect().Contains(e.Location)) { DismissOutput(); return; }
+                if (StatusRect().Contains(e.Location)) { ToggleTranscript(); return; }
+            }
             _dragging = true;
             _dragStart = Cursor.Position;
             _dragOrigin = Location;
@@ -1497,6 +1839,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             try { _animTimer.Stop(); } catch { }
             StopVoiceHard();
             try { CursorCompanion.HideNow(); } catch { }
+            try { if (_card != null) { AgentCardWindow w = _card; _card = null; w.Close(); } } catch { }
+            try { if (_showTimer != null) { _showTimer.Stop(); _showTimer.Dispose(); _showTimer = null; } } catch { }
+            try { TrayIcon.Uninstall(); } catch { }
             // The remembered position is written when a drag ends; exiting does
             // not move the bar, so there is nothing to save here.
             base.OnFormClosing(e);
@@ -1666,7 +2011,25 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 return;
             }
             _statusText = text == null ? "" : text;
-            InvalidateStatus();
+            _statusUntil = 0;
+            ApplyRegion();
+            Invalidate();
+        }
+
+        // A transient status message: shows for ms, then falls back to the idle
+        // pill row (SPEC6: "已切换到 <model>" for 3 s).
+        public void SetStatusTimed(string text, int ms)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action<string, int>(SetStatusTimed), text, ms); } catch { }
+                return;
+            }
+            _statusText = text == null ? "" : text;
+            _statusUntil = _clock.ElapsedMilliseconds + (ms <= 0 ? 3000 : ms);
+            ApplyRegion();
+            Invalidate();
         }
 
         public void SetPhase(int phase)
@@ -1679,6 +2042,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             }
             _phase = phase;
             _blink = phase == PHASE_WORKING;
+            ApplyRegion();
             InvalidateStatus();
         }
 
@@ -1870,8 +2234,248 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             _hasOutput = false;
             _phase = PHASE_IDLE;
             lock (_transcriptLock) { _transcript.Clear(); }
-            _statusText = "就绪 · " + DisplayHotkey(_cfg.Hotkey);
+            // SPEC6: back to the idle pill row (no status text, no output card).
+            _statusText = "";
+            _statusUntil = 0;
             SetExpanded(false);
+            ApplyRegion();
+            Invalidate();
+        }
+
+        // ---- SPEC6: Agent card (model / speed dropdown) ---------------------
+        private void ToggleAgentCard()
+        {
+            if (_card != null) { CloseAgentCard(); return; }
+            // A click on the capsule while the card was up closes it (the card's
+            // Deactivate already closed it a moment ago): do not reopen.
+            if (_cardClosedTick != 0 && Environment.TickCount - _cardClosedTick < 400)
+            {
+                _cardClosedTick = 0;
+                return;
+            }
+            ShowAgentCard();
+        }
+
+        private void ShowAgentCard()
+        {
+            if (_card != null) return;
+            try
+            {
+                float px = S(CAP_X_DIP);
+                float py = S(STAT_Y_DIP) + S(PILL_H_DIP) + S(6);
+                List<IdlePill> pills = LayoutIdleRow();
+                if (pills.Count > 0)
+                {
+                    px = pills[0].R.X;
+                    py = pills[0].R.Y + pills[0].R.Height + S(6);
+                }
+                AgentCardWindow w = new AgentCardWindow(_cfg.Model, _cfg.ActionSpeed, _dpi * _zoom, _zoom);
+                w.ModelChosen += OnCardModel;
+                w.SpeedChosen += OnCardSpeed;
+                w.CustomChosen += OnCardCustom;
+                w.FormClosed += OnCardFormClosed;
+                _card = w;
+                w.ShowCard(new Point(Left + (int)Math.Round(px), Top + (int)Math.Round(py)));
+            }
+            catch (Exception ex)
+            {
+                Diag.Log("agent-card", ex);
+                _card = null;
+            }
+        }
+
+        private void OnCardFormClosed(object sender, FormClosedEventArgs e)
+        {
+            if (ReferenceEquals(sender, _card))
+            {
+                _card = null;
+                _cardClosedTick = Environment.TickCount;
+            }
+        }
+
+        private void CloseAgentCard()
+        {
+            AgentCardWindow w = _card;
+            _card = null;
+            _cardClosedTick = Environment.TickCount;
+            if (w != null)
+            {
+                try { w.Close(); } catch { }
+            }
+        }
+
+        private void OnCardModel(string model)
+        {
+            if (model == null || model.Length == 0) return;
+            _cfg.Model = model;
+            _cfg.ModelSource = ConfigResolver.ModelFile();
+            ConfigResolver.WriteSetting(ConfigResolver.ModelFile(), model);
+            CloseAgentCard();
+            _idlePills = null;      // the model capsule text width changed
+            ApplyRegion();
+            SetStatusTimed("已切换到 " + model, 3000);
+        }
+
+        private void OnCardSpeed(string speed)
+        {
+            if (speed == null || speed.Length == 0) return;
+            ConfigResolver.SetActionSpeed(_cfg, speed);
+            ConfigResolver.WriteSetting(ConfigResolver.SpeedFile(), _cfg.ActionSpeed);
+            CloseAgentCard();
+            SetStatusTimed("动作速度: " + _cfg.ActionSpeed, 3000);
+        }
+
+        private void OnCardCustom()
+        {
+            CloseAgentCard();
+            OpenInstructions();
+        }
+
+        // Opens (creating with a small template when missing) the instructions
+        // file in Notepad: %USERPROFILE%\.deepdive\instructions.md.
+        private void OpenInstructions()
+        {
+            try
+            {
+                string path = ConfigResolver.InstructionsFile();
+                if (path == null || path.Length == 0) return;
+                string dir = Path.GetDirectoryName(path);
+                if (dir != null && dir.Length > 0 && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                if (!File.Exists(path))
+                {
+                    File.WriteAllText(path,
+                        "# DeepDive 自定义指令\n" +
+                        "# 每次开始任务前都会读这个文件（最多 2000 字）。\n" +
+                        "# 例如：回答用中文；不要动任务栏；优先用控件名字点击。\n",
+                        new UTF8Encoding(false));
+                }
+                ProcessStartInfo psi = new ProcessStartInfo("notepad.exe", "\"" + path + "\"");
+                psi.UseShellExecute = false;
+                Process.Start(psi);
+            }
+            catch (Exception ex) { Diag.Log("instructions", ex); }
+        }
+
+        public string HotkeyLabel { get { return DisplayHotkey(_cfg.Hotkey); } }
+
+        // Tray "退出": stop the task, close the bar, end the process.
+        public void ExitApp()
+        {
+            try { _stop = true; } catch { }
+            try { PanicStop(); } catch { }
+            try { CloseAgentCard(); } catch { }
+            try { CursorCompanion.HideNow(); } catch { }
+            try { Close(); } catch { }
+            try { Application.Exit(); } catch { }
+        }
+
+        // ---- SPEC6: --show <state> [--show-ms <ms>] -------------------------
+        // Puts the bar into one visual state with no model call and exits when
+        // the timer fires.
+        public void StartShow(string state, int ms)
+        {
+            _showMode = true;
+            string st = (state == null ? "" : state).Trim().ToLowerInvariant();
+            try
+            {
+                if (st == "companion")
+                {
+                    Rectangle vs = SystemInformation.VirtualScreen;
+                    CursorCompanion.BeginRun(vs.X + vs.Width / 2, vs.Y + vs.Height / 2);
+                }
+                else
+                {
+                    ShowBar();
+                    if (st == "listening") ShowListeningState();
+                    else if (st == "running") SeedShowRunning();
+                    else if (st == "done") SeedShowDone(PHASE_DONE);
+                    else if (st == "error") SeedShowDone(PHASE_ERROR);
+                    else if (st == "transcript") SeedShowTranscript();
+                    else if (st == "menu") ShowAgentCard();
+                }
+            }
+            catch (Exception ex) { Diag.Log("show", ex); }
+
+            _showTimer = new System.Windows.Forms.Timer();
+            _showTimer.Interval = ms < 200 ? 200 : ms;
+            _showTimer.Tick += OnShowTick;
+            _showTimer.Start();
+        }
+
+        private void OnShowTick(object sender, EventArgs e)
+        {
+            try { if (_showTimer != null) _showTimer.Stop(); } catch { }
+            try { CloseAgentCard(); } catch { }
+            try { CursorCompanion.HideNow(); } catch { }
+            try { Close(); } catch { }
+        }
+
+        private void ShowListeningState()
+        {
+            EnterListening();
+            if (_listening) return;
+            // No speech engine / mic on this box: paint the same row anyway.
+            _listening = true;
+            _hypothesis = "把记事本里的内容读出来";
+            _hypothesisSince = _clock.ElapsedMilliseconds;
+            _sample = 0.55f;
+            _level = 0.55f;
+            if (_input != null) _input.Visible = false;
+            if (_hint != null) _hint.Visible = false;
+            if (_micBtn != null) { _micBtn.Active = true; _micBtn.Invalidate(); }
+            _statusText = "";
+            _statusUntil = 0;
+            ApplyRegion();
+            Invalidate();
+        }
+
+        private void SeedShowRunning()
+        {
+            lock (_transcriptLock) { _transcript.Clear(); }
+            AddTranscript("思考: 先看一下当前桌面上有哪些窗口。");
+            AddTranscript("→ list_windows → 记事本 | DeepDive Overlay | 设置");
+            AddTranscript("思考: 切到记事本，把内容读出来。");
+            _hasOutput = true;
+            _phase = PHASE_WORKING;
+            _blink = true;
+            _statusText = "思考: 正在查看记事本窗口…";
+            _statusUntil = 0;
+            ApplyRegion();
+            Invalidate();
+        }
+
+        private void SeedShowDone(int phase)
+        {
+            lock (_transcriptLock) { _transcript.Clear(); }
+            AddTranscript("思考: 切到记事本，把内容读出来。");
+            AddTranscript("→ focus_window 记事本");
+            AddTranscript("→ clipboard_get → 这是一段测试文本");
+            AddTranscript("→ 任务完成");
+            _hasOutput = true;
+            _phase = phase;
+            _statusText = phase == PHASE_ERROR
+                ? "失败: 模型请求超时 (HTTP 504)"
+                : "完成: 已读到 3 个窗口";
+            _statusUntil = 0;
+            ApplyRegion();
+            Invalidate();
+        }
+
+        private void SeedShowTranscript()
+        {
+            lock (_transcriptLock) { _transcript.Clear(); }
+            AddTranscript("思考: 先看一下当前桌面上有哪些窗口。");
+            AddTranscript("→ list_windows → 记事本 | DeepDive Overlay | 设置");
+            AddTranscript("思考: 切到记事本，把内容读出来。");
+            AddTranscript("→ focus_window 记事本");
+            AddTranscript("→ clipboard_get → 这是一段测试文本");
+            AddTranscript("思考: 已经拿到结果，任务完成。");
+            _hasOutput = true;
+            _phase = PHASE_DONE;
+            _statusText = "完成: 已读到 3 个窗口";
+            _statusUntil = 0;
+            _expanded = true;
+            ApplyLayout();
             Invalidate();
         }
 
@@ -1894,6 +2498,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         private void Submit()
         {
+            // --show states never call the model.
+            if (_showMode) return;
             string text = _input == null || _input.Text == null ? "" : _input.Text.Trim();
             if (text.Length == 0) return;
             if (_busy)
@@ -1989,6 +2595,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
             _voiceOn = false;
             try { if (_recognizer != null) _recognizer.RecognizeAsyncStop(); } catch { }
+            ApplyRegion();
             Invalidate();
         }
 
@@ -2114,6 +2721,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         private void SubmitVoice(string text)
         {
+            if (_showMode) return;
             if (_input == null) return;
             _input.Text = text;
             _input.SelectionStart = _input.Text.Length;
@@ -2126,13 +2734,21 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         {
             try
             {
+                // SPEC6: a timed status ("已切换到 …") falls back to the idle row.
+                if (_statusUntil > 0 && _clock.ElapsedMilliseconds >= _statusUntil)
+                {
+                    _statusUntil = 0;
+                    _statusText = "";
+                    ApplyRegion();
+                    Invalidate();
+                }
                 if (_listening)
                 {
                     // 0.12 s ease-out towards the latest sample.
                     _level = _sample + (_level - _sample) * (float)Math.Exp(-0.033 / 0.12);
                     if (_level < 0f) _level = 0f;
                     if (_level > 1f) _level = 1f;
-                    if (_hypothesis.Length >= 2 &&
+                    if (!_showMode && _hypothesis.Length >= 2 &&
                         _clock.ElapsedMilliseconds - _hypothesisSince >= 1200)
                     {
                         string text = _hypothesis;
@@ -4139,9 +4755,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (!_shown)
             {
                 ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 _shown = true;
             }
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, _memDc, ref src, 0, ref bf, ULW_ALPHA);
         }
 
@@ -4770,10 +5386,373 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
     }
 
+    // ---- SPEC6: the Agent card dropdown (model / action speed) --------------
+    // 320 DIP wide, radius 18, dark glass; sits under the model capsule in its
+    // own topmost window (the bar's Region does not cover it).
+    internal sealed class AgentCardWindow : Form
+    {
+        public const int W_DIP = 320;
+        private const int PAD_X_DIP = 12;
+        private const int PAD_TOP_DIP = 12;
+        private const int PAD_BOTTOM_DIP = 12;
+        private const int HEAD_H_DIP = 26;
+        private const int ROW_H_DIP = 28;
+        private const int SECTION_GAP_DIP = 8;
+
+        public static readonly string[] Models = new string[] {
+            "deepseek-v4.1-flash", "gemini-4-argon", "gpt-6-luna", "claude-haiku-5-5", "grok-4.7" };
+        public static readonly string[] Speeds = new string[] { "balanced", "deliberate", "fast" };
+
+        private sealed class Row
+        {
+            public int Kind;   // 0 model, 1 speed, 2 custom, 3 section header
+            public string Text;
+            public RectangleF R;
+        }
+
+        private readonly float _s;
+        private readonly float _zoom;
+        private readonly string _model;
+        private readonly string _speed;
+        private readonly List<Row> _rows = new List<Row>();
+        private Font _fontRow;
+        private Font _fontHead;
+        private float _bottom;
+        private float _sepY;
+        private int _hover = -1;
+        private bool _wasActive;
+
+        public event Action<string> ModelChosen;
+        public event Action<string> SpeedChosen;
+        public event Action CustomChosen;
+
+        public AgentCardWindow(string model, string speed, float dpiScale, float zoom)
+        {
+            _s = dpiScale < 0.3f ? 1f : dpiScale;
+            _zoom = zoom < 0.3f ? 1f : zoom;
+            _model = model == null ? "" : model.Trim();
+            _speed = speed == null ? "" : speed.Trim();
+
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.FromArgb(0x27, 0x27, 0x27);
+            KeyPreview = true;
+            Text = "DeepDive Agent";
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+
+            _fontRow = CardFont(13f * _zoom, false);
+            _fontHead = CardFont(12f * _zoom, true);
+            BuildRows();
+            Size = new Size(Px(W_DIP), (int)Math.Ceiling(_bottom));
+            try
+            {
+                using (GraphicsPath p = Gfx.RoundRect(new RectangleF(0, 0, Width, Height), Px(18f)))
+                    Region = new Region(p);
+            }
+            catch { }
+        }
+
+        private int Px(float dip)
+        {
+            return (int)Math.Round(dip * _s);
+        }
+
+        private static Font CardFont(float pt, bool bold)
+        {
+            try
+            {
+                FontFamily ff = new FontFamily("Microsoft YaHei UI");
+                return new Font(ff, pt, bold ? FontStyle.Bold : FontStyle.Regular);
+            }
+            catch { }
+            try { return new Font("Segoe UI", pt, bold ? FontStyle.Bold : FontStyle.Regular); }
+            catch { }
+            return new Font(FontFamily.GenericSansSerif, pt, bold ? FontStyle.Bold : FontStyle.Regular);
+        }
+
+        private void BuildRows()
+        {
+            float x = Px(PAD_X_DIP);
+            float w = Px(W_DIP) - 2f * x;
+            float y = Px(PAD_TOP_DIP);
+
+            _rows.Add(Header("模型", x, y, w));
+            y += Px(HEAD_H_DIP);
+            for (int i = 0; i < Models.Length; i++)
+            {
+                _rows.Add(Item(0, Models[i], x, y, w));
+                y += Px(ROW_H_DIP);
+            }
+            y += Px(SECTION_GAP_DIP);
+
+            _rows.Add(Header("动作速度", x, y, w));
+            y += Px(HEAD_H_DIP);
+            for (int i = 0; i < Speeds.Length; i++)
+            {
+                _rows.Add(Item(1, Speeds[i], x, y, w));
+                y += Px(ROW_H_DIP);
+            }
+            y += Px(SECTION_GAP_DIP);
+
+            _sepY = y;
+            y += 1f + Px(6f);
+            _rows.Add(Item(2, "自定义指令…", x, y, w));
+            y += Px(ROW_H_DIP);
+            y += Px(PAD_BOTTOM_DIP);
+            _bottom = y;
+        }
+
+        private static Row Header(string text, float x, float y, float w)
+        {
+            Row r = new Row();
+            r.Kind = 3;
+            r.Text = text;
+            r.R = new RectangleF(x, y, w, 1f);
+            return r;
+        }
+
+        private Row Item(int kind, string text, float x, float y, float w)
+        {
+            Row r = new Row();
+            r.Kind = kind;
+            r.Text = text;
+            r.R = new RectangleF(x, y, w, Px(ROW_H_DIP));
+            return r;
+        }
+
+        public void ShowCard(Point screenTopLeft)
+        {
+            try
+            {
+                Rectangle wa = Screen.FromPoint(screenTopLeft).WorkingArea;
+                int x = screenTopLeft.X, y = screenTopLeft.Y;
+                if (x + Width > wa.Right - 8) x = wa.Right - Width - 8;
+                if (x < wa.Left + 8) x = wa.Left + 8;
+                if (y + Height > wa.Bottom - 8) y = wa.Bottom - Height - 8;
+                if (y < wa.Top + 8) y = wa.Top + 8;
+                Location = new Point(x, y);
+                Show();
+                Activate();
+            }
+            catch (Exception ex) { Diag.Log("card-show", ex); }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+
+            using (GraphicsPath p = Gfx.RoundRect(new RectangleF(0, 0, Width, Height), Px(18f)))
+            {
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(0x28, 0x28, 0x28))) g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(30, 255, 255, 255), 1f)) g.DrawPath(pen, p);
+            }
+            using (Pen pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f))
+                g.DrawLine(pen, Px(PAD_X_DIP), _sepY, Width - Px(PAD_X_DIP), _sepY);
+
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                Row r = _rows[i];
+                if (r.Kind == 3)
+                {
+                    DrawText(g, r.Text, _fontHead, Color.FromArgb(0x8C, 0x8C, 0x8C),
+                        new RectangleF(r.R.X, r.R.Y, r.R.Width, Px(HEAD_H_DIP)));
+                    continue;
+                }
+                if (i == _hover)
+                {
+                    RectangleF hr = new RectangleF(r.R.X - Px(4f), r.R.Y, r.R.Width + Px(8f), r.R.Height);
+                    using (GraphicsPath hp = Gfx.RoundRect(hr, Px(9f)))
+                    using (SolidBrush hb = new SolidBrush(Color.FromArgb(41, 255, 255, 255)))
+                        g.FillPath(hb, hp);
+                }
+                bool active = (r.Kind == 0 && r.Text == _model) ||
+                              (r.Kind == 1 && r.Text == _speed);
+                float indent = r.Kind == 2 ? 0f : Px(20f);
+                if (active)
+                {
+                    DrawText(g, "\u2713", _fontRow, Color.FromArgb(0xF2, 255, 255, 255),
+                        new RectangleF(r.R.X, r.R.Y, Px(20f), r.R.Height));
+                }
+                DrawText(g, r.Text, _fontRow,
+                    active ? Color.White : Color.FromArgb(0xDD, 0xDD, 0xDD),
+                    new RectangleF(r.R.X + indent, r.R.Y, r.R.Width - indent, r.R.Height));
+            }
+        }
+
+        private void DrawText(Graphics g, string text, Font f, Color c, RectangleF r)
+        {
+            if (text == null || f == null) return;
+            using (SolidBrush b = new SolidBrush(c))
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Alignment = StringAlignment.Near;
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                g.DrawString(text, f, b, r, sf);
+            }
+        }
+
+        private int Hit(Point p)
+        {
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                if (_rows[i].Kind == 3) continue;
+                if (_rows[i].R.Contains(p)) return i;
+            }
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int idx = Hit(e.Location);
+            if (idx != _hover)
+            {
+                _hover = idx;
+                Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_hover != -1) { _hover = -1; Invalidate(); }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int idx = Hit(e.Location);
+            if (idx < 0) return;
+            Row r = _rows[idx];
+            if (r.Kind == 0) { Action<string> h = ModelChosen; if (h != null) h(r.Text); }
+            else if (r.Kind == 1) { Action<string> h2 = SpeedChosen; if (h2 != null) h2(r.Text); }
+            else if (r.Kind == 2) { Action h3 = CustomChosen; if (h3 != null) h3(); }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if ((keyData & Keys.KeyCode) == Keys.Escape)
+            {
+                Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            _wasActive = true;
+            base.OnActivated(e);
+        }
+
+        // Click anywhere outside the card activates someone else and closes it.
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (_wasActive)
+            {
+                try { Close(); } catch { }
+            }
+        }
+    }
+
+    // ---- SPEC6: the tray icon ----------------------------------------------
+    internal static class TrayIcon
+    {
+        private static NotifyIcon _notify;
+        private static ContextMenuStrip _menu;
+        private static Icon _icon;
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr hIcon);
+
+        public static void Install(OverlayForm form)
+        {
+            try
+            {
+                if (_notify != null) return;
+                Icon ico = MakeIcon();
+                ContextMenuStrip menu = new ContextMenuStrip();
+                menu.Items.Add("DeepDive 唤醒 (" + form.HotkeyLabel + ")", null,
+                    delegate(object s, EventArgs e) { try { form.ShowBar(); } catch { } });
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("退出", null,
+                    delegate(object s, EventArgs e) { try { form.ExitApp(); } catch { } });
+
+                NotifyIcon ni = new NotifyIcon();
+                ni.Icon = ico;
+                ni.Text = "DeepDive";
+                ni.ContextMenuStrip = menu;
+                ni.MouseClick += delegate(object s, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Left) { try { form.ShowBar(); } catch { } }
+                };
+                ni.DoubleClick += delegate(object s, EventArgs e)
+                {
+                    try { form.ShowBar(); } catch { }
+                };
+                ni.Visible = true;
+                _icon = ico;
+                _menu = menu;
+                _notify = ni;
+            }
+            catch (Exception ex) { Diag.Log("tray", ex); }
+        }
+
+        public static void Uninstall()
+        {
+            try { if (_notify != null) { _notify.Visible = false; _notify.Dispose(); } } catch { }
+            _notify = null;
+            try { if (_menu != null) _menu.Dispose(); } catch { }
+            _menu = null;
+            try { if (_icon != null) _icon.Dispose(); } catch { }
+            _icon = null;
+        }
+
+        // 16x16 blue drop with a white dot, drawn with GDI+.
+        private static Icon MakeIcon()
+        {
+            using (Bitmap bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Color c = Tint.Active.Value;
+                    using (SolidBrush b = new SolidBrush(c))
+                    {
+                        g.FillEllipse(b, 4f, 7f, 8f, 8f);
+                        g.FillPolygon(b, new PointF[] {
+                            new PointF(8f, 1.5f), new PointF(4.6f, 8f), new PointF(11.4f, 8f) });
+                    }
+                    using (SolidBrush w = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
+                        g.FillEllipse(w, 6.5f, 9.5f, 3f, 3f);
+                }
+                IntPtr h = bmp.GetHicon();
+                try
+                {
+                    using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone();
+                }
+                finally { DestroyIcon(h); }
+            }
+        }
+    }
+
     // ---- entry point ------------------------------------------------------
     internal static class Program
     {
-        public const string VERSION = "0.6.0";
+        public const string VERSION = "0.7.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -4880,6 +5859,13 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 else if (a == "--act") o.ActPath = val != null ? val : Next(args, ref i);
                 else if (a == "--smoke") o.Smoke = true;
                 else if (a == "--voice") o.Voice = true;
+                else if (a == "--show") o.Show = val != null ? val : Next(args, ref i);
+                else if (a == "--show-ms")
+                {
+                    string s = val != null ? val : Next(args, ref i);
+                    int ms;
+                    if (int.TryParse(s, out ms) && ms > 0) o.ShowMs = ClampInt(ms, 200, 600000);
+                }
                 else if (a == "--version") o.Version = true;
             }
             return o;
@@ -5049,6 +6035,15 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             // is still hidden (the hotkey is the only way to bring it up).
             IntPtr handle = form.Handle;
             if (handle == IntPtr.Zero) return 2;
+            if (opt.Show != null && opt.Show.Length > 0)
+            {
+                // --show <state> [--show-ms <n>]: one visual state, no model call,
+                // exits when the timer fires.
+                form.StartShow(opt.Show, opt.ShowMs > 0 ? opt.ShowMs : 2500);
+                Application.Run(new ApplicationContext(form));
+                return 0;
+            }
+            TrayIcon.Install(form);
             bool testTranscript = EnvFlag("DEEPDIVE_TEST_TRANSCRIPT");
             if (opt.Voice)
             {
