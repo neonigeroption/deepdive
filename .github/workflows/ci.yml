@@ -59,6 +59,9 @@ jobs:
           Write-Host "DeepDiveHost.exe: $kb KB"
 
       - name: Test
+        env:
+          DEEPDIVE_API_BASE: https://example.invalid/v1
+          DEEPDIVE_API_KEY: sk-ci-not-a-real-key
         run: node scripts/test.mjs
 
       # doctor 会真的去抓一次屏幕。无交互会话的 runner 抓不到（capture_failed），

@@ -116,7 +116,11 @@ test("--print-config writes the resolved config and never the raw API key", { sk
     assert.equal(typeof config.model, "string", "model is a string");
     assert.ok(config.model.trim().length > 0, "model is a non-empty string");
     assert.equal(typeof config.base_url, "string", "base_url is a string");
-    assert.match(config.base_url, /^http/, `base_url starts with http: ${config.base_url}`);
+    // A machine without DSH credentials resolves no endpoint at all (empty string);
+    // when there is one, it must be an http(s) URL.
+    if (config.base_url.length > 0) {
+      assert.match(config.base_url, /^http/, `base_url starts with http: ${config.base_url}`);
+    }
     assert.equal(typeof config.hotkey, "string", "hotkey is a string");
     assert.ok(config.hotkey.trim().length > 0, "hotkey is a non-empty string");
 
