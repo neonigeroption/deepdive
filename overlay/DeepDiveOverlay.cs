@@ -60,7 +60,7 @@ namespace DeepDive
         public string BaseUrl = "";
         public string ApiKey = "";
         public string Session = "";
-        public string Hotkey = "ctrl+space";
+        public string Hotkey = "ctrl+alt+space";
         public int MaxWidth = 1280;
         public string ModelSource = "default";
         public string BaseUrlSource = "none";
@@ -374,6 +374,7 @@ namespace DeepDive
         public const int PHASE_ERROR = 4;
 
         private const int HOTKEY_ID = 0x4D44;
+        private const int HOTKEY_ID2 = 0x4D45;
         private const int MOD_ALT = 0x0001;
         private const int MOD_CONTROL = 0x0002;
         private const int MOD_SHIFT = 0x0004;
@@ -387,14 +388,29 @@ namespace DeepDive
         private const int HTTP_TIMEOUT_MS = 120000;
         private const int PAUSE_SETTLE_MS = 700;
 
-        private static readonly Color ColBg = Color.FromArgb(0x0E, 0x13, 0x1A);
-        private static readonly Color ColField = Color.FromArgb(0x18, 0x21, 0x2C);
-        private static readonly Color ColBorder = Color.FromArgb(0x2A, 0x39, 0x4A);
-        private static readonly Color ColFocus = Color.FromArgb(0x4C, 0x8D, 0xFF);
-        private static readonly Color ColText = Color.FromArgb(0xE6, 0xED, 0xF3);
-        private static readonly Color ColMuted = Color.FromArgb(0x7E, 0x8B, 0x99);
-        private static readonly Color ColHint = Color.FromArgb(0x55, 0x62, 0x70);
-        private static readonly Color ColButton = Color.FromArgb(0x1A, 0x24, 0x31);
+        // Skydive palette (SPEC4): dark glass capsule #272727, placeholder #686868,
+        // caption #747474, white text.
+        private static readonly Color ColBg = Color.FromArgb(0x27, 0x27, 0x27);
+        private static readonly Color ColText = Color.White;
+        private static readonly Color ColMuted = Color.FromArgb(0x9C, 0x9C, 0x9C);
+        private static readonly Color ColHint = Color.FromArgb(0x68, 0x68, 0x68);
+        private static readonly Color ColCaption = Color.FromArgb(0x74, 0x74, 0x74);
+        private static readonly Color ColButton = Color.FromArgb(0x27, 0x27, 0x27);
+
+        // SPEC4 geometry, DIP (multiplied by dpi/96 * zoom at layout time).
+        private const int PANEL_W_DIP = 600;
+        private const int PANEL_H_DIP = 136;
+        private const int CAP_X_DIP = 20;
+        private const int CAP_Y_DIP = 16;
+        private const int CAP_W_DIP = 560;
+        private const int CAP_H_DIP = 56;
+        private const int STAT_X_DIP = 20;
+        private const int STAT_Y_DIP = 80;
+        private const int STAT_W_DIP = 560;
+        private const int STAT_H_DIP = 40;
+        private const int BTN_DIP = 38;
+        private const float ZOOM_MIN = 0.7f;
+        private const float ZOOM_MAX = 1.6f;
 
         private const string SystemPrompt = @"你是 DeepDive，一个能看屏幕、并替用户操作 Windows 电脑的助手（和 Skydive 一样的用法）。
 每一步你都会收到一张当前屏幕的截图。请用 JSON 回答，不要输出 JSON 以外的内容：
@@ -481,6 +497,18 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private static extern bool RegisterHotKey(IntPtr hWnd, int id, int fsModifiers, int vk);
         [DllImport("user32.dll")]
         private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")]
+        private static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
 
         // ---- virtual pointer: window messages (never moves the system cursor) ----
         private const uint WM_MOUSEMOVE = 0x0200;
@@ -539,16 +567,27 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         // ---- UI -----------------------------------------------------------
         private readonly Config _cfg;
         private readonly bool _smoke;
-        private Panel _dot;
-        private Panel _field;
         private TextBox _input;
         private Label _hint;
-        private Label _status;
-        private Button _stopBtn;
-        private Button _micBtn;
+        private GlyphButton _stopBtn;
+        private GlyphButton _micBtn;
+        private Font _fontInput;
+        private Font _fontCaption;
+        private Font _fontStatus;
         private System.Windows.Forms.Timer _pollTimer;
         private System.Windows.Forms.Timer _blinkTimer;
         private System.Windows.Forms.Timer _smokeTimer;
+
+        // ---- layout / paint state -----------------------------------------
+        private float _dpi = 1f;
+        private float _zoom = 1f;
+        private bool _layingOut;
+        private string _statusText = "";
+        private bool _dragging;
+        private Point _dragStart;
+        private Point _dragOrigin;
+        private bool _cursorEnabled = true;
+        private int _cursorSpawn;
 
         // ---- state --------------------------------------------------------
         private readonly JavaScriptSerializer _json =
@@ -563,10 +602,6 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private int _agentY;
         private SpeechRecognitionEngine _recognizer;
         private bool _voiceOn;
-        private bool _focused;
-        private AgentCursorForm _cursorForm;
-        private IntPtr _cursorHandle = IntPtr.Zero;
-        private volatile bool _cursorShown;
         // Last known position of the USER's system cursor. CheckPause compares
         // GetCursorPos against this to tell whether the user moved the mouse.
         private int _lastSysX;
@@ -577,34 +612,29 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         {
         }
 
-        // headless: no window, no AgentCursor, no timers — used by --act so the
-        // same ExecuteAction/RunAction code runs without opening the overlay.
+        // headless: no window, no timers — used by --act so the same
+        // ExecuteAction/RunAction code runs without opening the overlay.
+        // With DEEPDIVE_TEST_CURSOR=1 the cursor companion is shown anyway.
         private OverlayForm(Config cfg, bool smoke, bool headless)
         {
             _cfg = cfg;
             _smoke = smoke;
+            _cursorEnabled = !headless || EnvFlag("DEEPDIVE_TEST_CURSOR");
             if (headless) return;
             FormBorderStyle = FormBorderStyle.None;
             TopMost = true;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
             BackColor = ColBg;
-            ClientSize = new Size(560, 74);
             KeyPreview = true;
             Text = "DeepDive Overlay";
             Font = PickFont("Microsoft YaHei UI", 9f);
+            _dpi = DetectDpi();
+            _zoom = LoadZoom();
             BuildUi();
-            ApplyRoundedRegions();
-            PlaceTopCenter();
-            // The agent's own pointer lives in a separate click-through window;
-            // create its handle here (UI thread) and only touch it with Win32
-            // calls from the agent thread afterwards.
-            try
-            {
-                _cursorForm = new AgentCursorForm();
-                _cursorHandle = _cursorForm.Handle;
-            }
-            catch { _cursorForm = null; _cursorHandle = IntPtr.Zero; }
+            ApplyLayout();
+            PlaceInitial();
         }
 
         // Headless runner for --act: actions execute through the exact same
@@ -614,26 +644,49 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             return new OverlayForm(cfg, false, true);
         }
 
+        private static bool EnvFlag(string name)
+        {
+            try
+            {
+                string v = Environment.GetEnvironmentVariable(name);
+                if (v == null) return false;
+                v = v.Trim().ToLowerInvariant();
+                return v.Length > 0 && v != "0" && v != "false" && v != "no" && v != "off";
+            }
+            catch { return false; }
+        }
+
         // ---- agent cursor plumbing ----------------------------------------
+        // The companion lives in its own always-on-top layered window driven by
+        // CursorCompanion (see the bottom of this file). These three calls are
+        // the only contact points from the action loop.
         private void CursorShow(int sx, int sy)
         {
-            if (_cursorHandle == IntPtr.Zero) return;
-            AgentCursorForm.ShowAt(_cursorHandle, sx, sy);
-            _cursorShown = true;
+            if (!_cursorEnabled) return;
+            // First spawn of a task sits down-right of the real cursor (36 DIP);
+            // every further spawn steps by another 24 / 28 DIP.
+            int ox = 36 + 24 * _cursorSpawn;
+            int oy = 36 + 28 * _cursorSpawn;
+            _cursorSpawn++;
+            Point p = new Point(sx + ox, sy + oy);
+            Rectangle vs = SystemInformation.VirtualScreen;
+            if (p.X < vs.Left + 60) p.X = vs.Left + 60;
+            if (p.Y < vs.Top + 60) p.Y = vs.Top + 60;
+            if (p.X > vs.Right - 80) p.X = vs.Right - 80;
+            if (p.Y > vs.Bottom - 80) p.Y = vs.Bottom - 80;
+            CursorCompanion.BeginRun(p.X, p.Y);
         }
 
         private void CursorHide()
         {
-            _cursorShown = false;
-            if (_cursorHandle == IntPtr.Zero) return;
-            AgentCursorForm.HideWindow(_cursorHandle);
+            if (!_cursorEnabled) return;
+            CursorCompanion.EndRun();
         }
 
         private void CursorSlide(int sx, int sy)
         {
-            if (_cursorHandle == IntPtr.Zero) return;
-            AgentCursorForm.SlideTo(_cursorHandle, sx, sy, _cursorShown);
-            _cursorShown = true;
+            if (!_cursorEnabled) return;
+            CursorCompanion.Point(sx, sy);
         }
 
         // Record a system cursor position we ourselves just created (only the
@@ -660,72 +713,172 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             return new Font(FontFamily.GenericSansSerif, size);
         }
 
+        private static Font PickFont(string family, float size, FontStyle style)
+        {
+            try
+            {
+                FontFamily ff = new FontFamily(family);
+                return new Font(ff, size, style);
+            }
+            catch { }
+            try { return new Font("Segoe UI", size, style); }
+            catch { }
+            return new Font(FontFamily.GenericSansSerif, size, style);
+        }
+
+        // Point sizes scale with the zoom only: GDI+ already renders a point size
+        // at the device DPI, so fonts need no extra dpi factor.
+        private Font UiFont(float pt, bool semibold)
+        {
+            float size = pt * _zoom;
+            if (semibold)
+            {
+                Font f = PickFont("Microsoft YaHei UI", size, FontStyle.Bold);
+                return f;
+            }
+            return PickFont("Microsoft YaHei UI", size, FontStyle.Regular);
+        }
+
+        private int S(float dip)
+        {
+            return (int)Math.Round(dip * _dpi * _zoom);
+        }
+
+        private static float DetectDpi()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    float d = g.DpiX / 96f;
+                    if (d < 0.5f || d > 4f) return 1f;
+                    return d;
+                }
+            }
+            catch { return 1f; }
+        }
+
+        // ---- remembered zoom / position ------------------------------------
+        private static string ConfigDir()
+        {
+            string up = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (up == null || up.Length == 0) up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (up == null || up.Length == 0) return "";
+            return Path.Combine(up, ".deepdive");
+        }
+
+        private static string PosFile()
+        {
+            string d = ConfigDir();
+            return d.Length == 0 ? "" : Path.Combine(d, "overlay-pos.txt");
+        }
+
+        private static string ScaleFile()
+        {
+            string d = ConfigDir();
+            return d.Length == 0 ? "" : Path.Combine(d, "overlay-scale.txt");
+        }
+
+        private static float LoadZoom()
+        {
+            try
+            {
+                string f = ScaleFile();
+                if (f.Length == 0 || !File.Exists(f)) return 1f;
+                float v;
+                if (!float.TryParse(File.ReadAllText(f).Trim(), NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out v)) return 1f;
+                if (v < ZOOM_MIN) v = ZOOM_MIN;
+                if (v > ZOOM_MAX) v = ZOOM_MAX;
+                return v;
+            }
+            catch { return 1f; }
+        }
+
+        private void SaveZoom()
+        {
+            try
+            {
+                string f = ScaleFile();
+                if (f.Length == 0) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(f));
+                File.WriteAllText(f, _zoom.ToString("0.0", CultureInfo.InvariantCulture) + "\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static bool LoadPos(out Point p)
+        {
+            p = Point.Empty;
+            try
+            {
+                string f = PosFile();
+                if (f.Length == 0 || !File.Exists(f)) return false;
+                string[] parts = File.ReadAllText(f).Trim()
+                    .Split(new char[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2) return false;
+                int x, y;
+                if (!int.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out x)) return false;
+                if (!int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out y)) return false;
+                p = new Point(x, y);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private void SavePos()
+        {
+            try
+            {
+                string f = PosFile();
+                if (f.Length == 0) return;
+                Directory.CreateDirectory(Path.GetDirectoryName(f));
+                File.WriteAllText(f, Location.X + "," + Location.Y + "\n", new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         // ---- layout -------------------------------------------------------
         private void BuildUi()
         {
-            _dot = new Panel();
-            _dot.Location = new Point(12, 19);
-            _dot.Size = new Size(14, 14);
-            _dot.BackColor = ColBg;
-            _dot.TabStop = false;
-            _dot.Paint += OnDotPaint;
-            Controls.Add(_dot);
-
-            _field = new Panel();
-            _field.Location = new Point(34, 10);
-            _field.Size = new Size(400, 30);
-            _field.BackColor = ColField;
-            _field.Paint += OnFieldPaint;
-            Controls.Add(_field);
-
             _input = new TextBox();
             _input.BorderStyle = BorderStyle.None;
-            _input.BackColor = ColField;
+            _input.BackColor = ColBg;
             _input.ForeColor = ColText;
-            _input.Font = PickFont("Microsoft YaHei UI", 10f);
             _input.MaxLength = 2000;
-            _input.Location = new Point(8, 5);
-            _input.Width = 384;
+            _input.TabStop = true;
             _input.TextChanged += OnInputTextChanged;
             _input.GotFocus += OnInputGotFocus;
             _input.LostFocus += OnInputLostFocus;
-            _field.Controls.Add(_input);
-            int iy = (30 - _input.Height) / 2;
-            if (iy < 0) iy = 0;
-            _input.Location = new Point(8, iy);
+            Controls.Add(_input);
 
             _hint = new Label();
             _hint.AutoSize = false;
-            _hint.Location = new Point(6, 0);
-            _hint.Size = new Size(392, 30);
-            _hint.TextAlign = ContentAlignment.MiddleLeft;
-            _hint.BackColor = ColField;
+            _hint.BackColor = ColBg;
             _hint.ForeColor = ColHint;
-            _hint.Font = PickFont("Microsoft YaHei UI", 9f);
+            _hint.TextAlign = ContentAlignment.MiddleLeft;
             _hint.Cursor = Cursors.IBeam;
-            _hint.Text = "想让 DeepDive 做什么？  Enter 开始 · Esc Esc 停";
+            _hint.Text = "Tell DeepDive what to do";
             _hint.Click += OnHintClick;
-            _field.Controls.Add(_hint);
+            Controls.Add(_hint);
             _hint.BringToFront();
 
-            _stopBtn = MakeButton("停止", new Point(442, 11), new Size(52, 28), PickFont("Microsoft YaHei UI", 9f));
-            _stopBtn.Click += OnStopClick;
-            Controls.Add(_stopBtn);
-
-            _micBtn = MakeButton("🎙", new Point(500, 11), new Size(48, 28), PickFont("Segoe UI Emoji", 10f));
+            _micBtn = new GlyphButton();
+            _micBtn.Kind = GlyphButton.KindMic;
             _micBtn.Click += OnMicClick;
             Controls.Add(_micBtn);
 
-            _status = new Label();
-            _status.AutoSize = false;
-            _status.Location = new Point(14, 48);
-            _status.Size = new Size(532, 20);
-            _status.TextAlign = ContentAlignment.MiddleLeft;
-            _status.BackColor = ColBg;
-            _status.ForeColor = ColMuted;
-            _status.Font = PickFont("Microsoft YaHei UI", 8.5f);
-            _status.Text = "就绪 · " + DisplayHotkey(_cfg.Hotkey) + " 唤醒";
-            Controls.Add(_status);
+            _stopBtn = new GlyphButton();
+            _stopBtn.Kind = GlyphButton.KindStop;
+            _stopBtn.Click += OnStopClick;
+            Controls.Add(_stopBtn);
+
+            MouseDown += OnBarMouseDown;
+            MouseMove += OnBarMouseMove;
+            MouseUp += OnBarMouseUp;
+
+            _statusText = "就绪 · " + DisplayHotkey(_cfg.Hotkey);
 
             _pollTimer = new System.Windows.Forms.Timer();
             _pollTimer.Interval = 50;
@@ -743,112 +896,232 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             if (_smoke) Shown += OnFirstShown;
         }
 
-        private Button MakeButton(string text, Point location, Size size, Font font)
+        // Everything in SPEC4 is a DIP number: px = dip * dpi/96 * zoom.
+        private void ApplyLayout()
         {
-            Button b = new Button();
-            b.Text = text;
-            b.Location = location;
-            b.Size = size;
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(0x27, 0x36, 0x48);
-            b.FlatAppearance.MouseDownBackColor = Color.FromArgb(0x33, 0x44, 0x59);
-            b.BackColor = ColButton;
-            b.ForeColor = ColText;
-            b.Font = font;
-            b.TabStop = false;
-            b.Cursor = Cursors.Hand;
-            return b;
+            if (_layingOut || _input == null) return;
+            _layingOut = true;
+            try
+            {
+                ClientSize = new Size(S(PANEL_W_DIP), S(PANEL_H_DIP));
+                BackColor = ColBg;
+
+                // Fonts are swapped, never disposed: WinForms keeps a cache of the
+                // control's font handle and Font.ToHfont() on a disposed Font
+                // throws ArgumentException. A zoom change only creates three.
+                Font fIn = UiFont(17f, false);
+                Font fCap = UiFont(11f, true);
+                Font fStat = UiFont(16f, true);
+                _fontInput = fIn;
+                _fontCaption = fCap;
+                _fontStatus = fStat;
+
+                _input.Font = fIn;
+                _input.BackColor = ColBg;
+                _input.ForeColor = ColText;
+                int capX = S(CAP_X_DIP);
+                int capY = S(CAP_Y_DIP);
+                int inX = capX + S(22);
+                int inW = S(430);
+                int inY = capY + S(24);
+                int inH = _input.PreferredHeight;
+                _input.SetBounds(inX, inY, inW, inH);
+
+                _hint.Font = fIn;
+                _hint.BackColor = ColBg;
+                _hint.ForeColor = ColHint;
+                _hint.SetBounds(inX + 1, inY, inW - 2, inH);
+
+                _micBtn.SetBounds(capX + S(464), capY + S(9), S(BTN_DIP), S(BTN_DIP));
+                _stopBtn.SetBounds(capX + S(514), capY + S(9), S(BTN_DIP), S(BTN_DIP));
+
+                // The window is only the two pills: capsule + status row.
+                using (GraphicsPath a = Gfx.RoundRect(new RectangleF(capX, capY, S(CAP_W_DIP), S(CAP_H_DIP)), S(28)))
+                using (GraphicsPath b = Gfx.RoundRect(new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP)), S(20)))
+                using (GraphicsPath both = new GraphicsPath())
+                {
+                    both.AddPath(a, false);
+                    both.AddPath(b, false);
+                    Region oldRegion = Region;
+                    Region r = new Region(both);
+                    Region = r;
+                    if (oldRegion != null) { try { oldRegion.Dispose(); } catch { } }
+                }
+            }
+            finally { _layingOut = false; }
+            Invalidate(true);
         }
 
-        private void OnFieldPaint(object sender, PaintEventArgs e)
+        private void PlaceInitial()
         {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(0, 0, _field.Width - 1, _field.Height - 1);
-            using (GraphicsPath path = RoundedPath(r, 13))
-            using (Pen p = new Pen(_focused ? ColFocus : ColBorder, 1.4f))
+            Point p;
+            if (LoadPos(out p))
             {
-                e.Graphics.DrawPath(p, path);
+                Location = ClampToScreen(p);
+                return;
+            }
+            PlaceTopCenter();
+        }
+
+        private Point ClampToScreen(Point loc)
+        {
+            Rectangle vs = SystemInformation.VirtualScreen;
+            int maxX = vs.Right - Width;
+            int maxY = vs.Bottom - Height;
+            int x = loc.X, y = loc.Y;
+            if (x < vs.Left) x = vs.Left;
+            if (x > maxX) x = maxX;
+            if (y < vs.Top) y = vs.Top;
+            if (y > maxY) y = maxY;
+            return new Point(x, y);
+        }
+
+        private void PlaceTopCenter()
+        {
+            Screen scr = Screen.FromPoint(CursorPos());
+            Rectangle wa = scr.WorkingArea;
+            int x = wa.X + (wa.Width - Width) / 2;
+            int y = wa.Y + S(24);
+            Location = ClampToScreen(new Point(x, y));
+        }
+
+        // ---- painting ------------------------------------------------------
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            try
+            {
+                PaintBar(e.Graphics);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log("bar-paint", ex);
             }
         }
 
-        private static GraphicsPath RoundedPath(Rectangle r, int radius)
+        private void PaintBar(Graphics g)
         {
-            GraphicsPath p = new GraphicsPath();
-            int d = radius * 2;
-            if (d > r.Width) d = r.Width;
-            if (d > r.Height) d = r.Height;
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
 
-        private void ApplyRoundedRegions()
-        {
-            if (Width > 8 && Height > 8)
+            // capsule
+            RectangleF cap = new RectangleF(S(CAP_X_DIP), S(CAP_Y_DIP), S(CAP_W_DIP), S(CAP_H_DIP));
+            using (GraphicsPath p = Gfx.RoundRect(cap, S(28)))
             {
-                using (GraphicsPath p = RoundedPath(new Rectangle(0, 0, Width, Height), 16))
-                    Region = new Region(p);
+                using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f)) g.DrawPath(pen, p);
             }
-            if (_field != null && _field.Width > 4)
+
+            // caption ("新任务" / "给正在跑的任务补充")
+            if (_fontCaption != null)
             {
-                using (GraphicsPath p = RoundedPath(new Rectangle(0, 0, _field.Width, _field.Height), 13))
-                    _field.Region = new Region(p);
+                using (SolidBrush b = new SolidBrush(ColCaption))
+                using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+                {
+                    sf.FormatFlags |= StringFormatFlags.NoWrap;
+                    sf.Alignment = StringAlignment.Near;
+                    sf.LineAlignment = StringAlignment.Near;
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    RectangleF r = new RectangleF(S(CAP_X_DIP + 22), S(CAP_Y_DIP + 4), S(CAP_W_DIP - 44), S(22));
+                    g.DrawString(_busy ? "给正在跑的任务补充" : "新任务", _fontCaption, b, r, sf);
+                }
             }
-            RoundButton(_stopBtn);
-            RoundButton(_micBtn);
-        }
 
-        private static void RoundButton(Button b)
-        {
-            if (b == null || b.Width < 4) return;
-            using (GraphicsPath p = RoundedPath(new Rectangle(0, 0, b.Width, b.Height), 8))
-                b.Region = new Region(p);
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            ApplyRoundedRegions();
-        }
-
-        protected override CreateParams CreateParams
-        {
-            get
+            // status pill
+            RectangleF st = new RectangleF(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP));
+            using (GraphicsPath p = Gfx.RoundRect(st, S(20)))
             {
-                CreateParams cp = base.CreateParams;
-                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
-                return cp;
+                using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, p);
+                using (Pen pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) g.DrawPath(pen, p);
             }
-        }
-
-        private void OnDotPaint(object sender, PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (SolidBrush b = new SolidBrush(DotColor()))
+            if (_fontStatus != null)
             {
-                e.Graphics.FillEllipse(b, 0, 0, _dot.Width - 1, _dot.Height - 1);
+                string text = StatusText();
+                if (text.Length > 0)
+                {
+                    using (SolidBrush b = new SolidBrush(StatusColor()))
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.LineAlignment = StringAlignment.Center;
+                        sf.Alignment = StringAlignment.Near;
+                        sf.Trimming = StringTrimming.EllipsisCharacter;
+                        sf.FormatFlags |= StringFormatFlags.NoWrap;
+                        RectangleF r = new RectangleF(S(STAT_X_DIP + 22), S(STAT_Y_DIP), S(STAT_W_DIP - 44), S(STAT_H_DIP));
+                        g.DrawString(text, _fontStatus, b, r, sf);
+                    }
+                }
             }
         }
 
-        private Color DotColor()
+        private string StatusText()
+        {
+            string body = _statusText == null ? "" : _statusText;
+            switch (_phase)
+            {
+                case PHASE_WORKING: return "◐ " + body;
+                case PHASE_PAUSED: return "⏸ " + body;
+                case PHASE_DONE: return "✓ " + body;
+                case PHASE_ERROR: return "⚠ " + body;
+                default: return body;
+            }
+        }
+
+        private Color StatusColor()
         {
             switch (_phase)
             {
-                case PHASE_WORKING:
-                    return _blink ? Color.FromArgb(0x4F, 0xE3, 0x6A) : Color.FromArgb(0x1F, 0x7A, 0x3C);
-                case PHASE_PAUSED:
-                    return Color.FromArgb(0xD2, 0x99, 0x22);
-                case PHASE_DONE:
-                    return Color.FromArgb(0x3F, 0xB9, 0x50);
-                case PHASE_ERROR:
-                    return Color.FromArgb(0xF8, 0x51, 0x49);
-                default:
-                    return Color.FromArgb(0x5A, 0x66, 0x72);
+                case PHASE_WORKING: return Color.FromArgb(0xEC, 0xEC, 0xEC);
+                case PHASE_PAUSED: return Color.FromArgb(0xE0, 0xB3, 0x4A);
+                case PHASE_DONE: return Color.FromArgb(0x86, 0xE0, 0x8A);
+                case PHASE_ERROR: return Color.FromArgb(0xFF, 0x8E, 0x86);
+                default: return Color.FromArgb(0x9C, 0x9C, 0x9C);
             }
+        }
+
+        // ---- dragging ------------------------------------------------------
+        private void OnBarMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _dragging = true;
+            _dragStart = Cursor.Position;
+            _dragOrigin = Location;
+            Capture = true;
+        }
+
+        private void OnBarMouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_dragging) return;
+            Point sp = Cursor.Position;
+            Location = ClampToScreen(new Point(
+                _dragOrigin.X + (sp.X - _dragStart.X),
+                _dragOrigin.Y + (sp.Y - _dragStart.Y)));
+        }
+
+        private void OnBarMouseUp(object sender, MouseEventArgs e)
+        {
+            if (!_dragging) return;
+            _dragging = false;
+            Capture = false;
+            SavePos();
+        }
+
+        // ---- zoom ----------------------------------------------------------
+        private void ZoomBy(float delta)
+        {
+            ZoomTo(_zoom + delta);
+        }
+
+        private void ZoomTo(float v)
+        {
+            v = (float)Math.Round(v * 10f) / 10f;
+            if (v < ZOOM_MIN) v = ZOOM_MIN;
+            if (v > ZOOM_MAX) v = ZOOM_MAX;
+            if (Math.Abs(v - _zoom) < 0.001f) return;
+            _zoom = v;
+            Point loc = Location;
+            ApplyLayout();
+            Location = ClampToScreen(loc);
+            SaveZoom();
         }
 
         // ---- window plumbing ----------------------------------------------
@@ -861,15 +1134,20 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         protected override void OnHandleDestroyed(EventArgs e)
         {
             try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { }
+            try { UnregisterHotKey(Handle, HOTKEY_ID2); } catch { }
             base.OnHandleDestroyed(e);
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == HOTKEY_ID)
+            if (m.Msg == WM_HOTKEY)
             {
-                ToggleBar();
-                return;
+                int id = m.WParam.ToInt32();
+                if (id == HOTKEY_ID || id == HOTKEY_ID2)
+                {
+                    ToggleBar();
+                    return;
+                }
             }
             base.WndProc(ref m);
         }
@@ -880,16 +1158,15 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             try { _pollTimer.Stop(); } catch { }
             try { _blinkTimer.Stop(); } catch { }
             StopVoiceHard();
-            try
-            {
-                if (_cursorForm != null) _cursorForm.Dispose();
-                _cursorForm = null;
-                _cursorHandle = IntPtr.Zero;
-            }
-            catch { }
+            try { CursorCompanion.HideNow(); } catch { }
+            // The remembered position is written when a drag ends; exiting does
+            // not move the bar, so there is nothing to save here.
             base.OnFormClosing(e);
         }
 
+        // Primary chord = --hotkey (default Ctrl+Alt+Space: MS Pinyin owns plain
+        // Ctrl+Space on Windows). The historical Ctrl+Space is registered too
+        // when it does not collide with the primary.
         private void RegisterHotkey()
         {
             int mods, vk;
@@ -898,11 +1175,27 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 SetStatus("热键无法解析: " + _cfg.Hotkey);
                 return;
             }
-            if (!RegisterHotKey(Handle, HOTKEY_ID, mods | MOD_NOREPEAT, vk))
+            bool ok = RegisterHotKey(Handle, HOTKEY_ID, mods | MOD_NOREPEAT, vk);
+            int err = Marshal.GetLastWin32Error();
+            bool ok2 = false;
+            if (!(vk == 0x20 && mods == MOD_CONTROL))
             {
-                // Registration can fail when another app owns the chord; the
-                // bar still answers to Esc Esc / Ctrl+Alt+Q once it is up.
+                ok2 = RegisterHotKey(Handle, HOTKEY_ID2, MOD_CONTROL | MOD_NOREPEAT, 0x20);
             }
+            try
+            {
+                string d = ConfigDir();
+                if (d.Length > 0)
+                {
+                    Directory.CreateDirectory(d);
+                    File.WriteAllText(Path.Combine(d, "overlay-hotkey.txt"),
+                        _cfg.Hotkey + "=" + (ok ? "ok" : "fail:" + err) + "\n" +
+                        "ctrl+space=" + (ok2 ? "ok" : "fail") + "\n",
+                        new UTF8Encoding(false));
+                }
+            }
+            catch { }
+            if (!ok) SetStatus("热键被其他程序占用: " + DisplayHotkey(_cfg.Hotkey));
         }
 
         private static bool ParseHotkey(string spec, out int mods, out int vk)
@@ -930,7 +1223,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
 
         private static string DisplayHotkey(string spec)
         {
-            if (spec == null || spec.Trim().Length == 0) return "Ctrl+Space";
+            if (spec == null || spec.Trim().Length == 0) return "Ctrl+Alt+Space";
             string[] parts = spec.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
             List<string> outParts = new List<string>();
             for (int i = 0; i < parts.Length; i++)
@@ -945,32 +1238,67 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 else if (low == "space") outParts.Add("Space");
                 else outParts.Add(char.ToUpperInvariant(t[0]) + t.Substring(1));
             }
-            if (outParts.Count == 0) return "Ctrl+Space";
+            if (outParts.Count == 0) return "Ctrl+Alt+Space";
             return string.Join("+", outParts.ToArray());
-        }
-
-        private void PlaceTopCenter()
-        {
-            Screen scr = Screen.FromPoint(CursorPos());
-            Rectangle wa = scr.WorkingArea;
-            int x = wa.X + (wa.Width - Width) / 2;
-            int y = wa.Y + 12;
-            Location = new Point(x, y);
         }
 
         public void ShowBar()
         {
-            PlaceTopCenter();
+            ApplyLayout();
+            Point loc = Location;
+            if (loc.X <= -3000 || loc.Y <= -3000) PlaceTopCenter();
             Show();
             TopMost = true;
-            Activate();
+            ForceForeground();
             try { _input.Focus(); } catch { }
+        }
+
+        // SetForegroundWindow only succeeds for the process that owns the last
+        // input event (a real hotkey press does). Attach to the foreground
+        // thread's input queue first so a chord relayed by a helper still gives
+        // the bar the keyboard.
+        private void ForceForeground()
+        {
+            try
+            {
+                IntPtr fg = GetForegroundWindow();
+                uint pid;
+                uint fgThread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out pid);
+                uint me = GetCurrentThreadId();
+                bool attached = false;
+                if (fgThread != 0 && fgThread != me)
+                    attached = AttachThreadInput(fgThread, me, true);
+                BringWindowToTop(Handle);
+                SetForegroundWindow(Handle);
+                Activate();
+                if (attached) AttachThreadInput(fgThread, me, false);
+            }
+            catch
+            {
+                try { Activate(); } catch { }
+            }
         }
 
         private void ToggleBar()
         {
             if (Visible) Hide();
             else ShowBar();
+        }
+
+        private void HideBar()
+        {
+            if (Visible) Hide();
+        }
+
+        // Application.Run(ApplicationContext(form)) shows MainForm on its own:
+        // the bar is summoned by the hotkey, so tuck it away right after the
+        // first show (the handle, the hotkey and the cursor stay live).
+        public void HideAtStartup()
+        {
+            Shown += delegate(object s, EventArgs e)
+            {
+                try { BeginInvoke(new Action(HideBar)); } catch { }
+            };
         }
 
         private void OnFirstShown(object sender, EventArgs e)
@@ -993,7 +1321,8 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 try { BeginInvoke(new Action<string>(SetStatus), text); } catch { }
                 return;
             }
-            if (_status != null && !_status.IsDisposed) _status.Text = text == null ? "" : text;
+            _statusText = text == null ? "" : text;
+            InvalidateStatus();
         }
 
         public void SetPhase(int phase)
@@ -1005,7 +1334,18 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 return;
             }
             _phase = phase;
-            if (_dot != null && !_dot.IsDisposed) _dot.Invalidate();
+            _blink = phase == PHASE_WORKING;
+            InvalidateStatus();
+        }
+
+        private void InvalidateStatus()
+        {
+            if (IsDisposed || _layingOut) return;
+            try
+            {
+                Invalidate(new Rectangle(S(STAT_X_DIP), S(STAT_Y_DIP), S(STAT_W_DIP), S(STAT_H_DIP)));
+            }
+            catch { }
         }
 
         private void OnBlinkTick(object sender, EventArgs e)
@@ -1013,12 +1353,12 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             if (_phase == PHASE_WORKING)
             {
                 _blink = !_blink;
-                if (_dot != null && !_dot.IsDisposed) _dot.Invalidate();
+                InvalidateStatus();
             }
             else if (_blink)
             {
                 _blink = false;
-                if (_dot != null && !_dot.IsDisposed) _dot.Invalidate();
+                InvalidateStatus();
             }
         }
 
@@ -1045,27 +1385,30 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
 
         private void OnInputGotFocus(object sender, EventArgs e)
         {
-            _focused = true;
-            if (_hint != null) _hint.Visible = false;
-            if (_field != null) _field.Invalidate();
+            // The placeholder stays up while the field is empty (Skydive keeps
+            // "Tell DeepDive what to do" visible even when the bar is focused).
+            if (_hint != null && _input != null) _hint.Visible = _input.Text.Length == 0;
+            Invalidate();
         }
 
         private void OnInputLostFocus(object sender, EventArgs e)
         {
-            _focused = false;
             if (_hint != null && _input != null) _hint.Visible = _input.Text.Length == 0;
-            if (_field != null) _field.Invalidate();
+            Invalidate();
         }
 
         private void OnInputTextChanged(object sender, EventArgs e)
         {
             if (_hint != null && _input != null)
-                _hint.Visible = _input.Text.Length == 0 && !_input.Focused;
+                _hint.Visible = _input.Text.Length == 0;
         }
 
+        // Esc: running task -> stop it; idle -> collapse the bar.
+        // Ctrl+N clears the input (a fresh task). Ctrl+= / Ctrl+- / Ctrl+0 zoom.
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             Keys k = keyData & Keys.KeyCode;
+            bool ctrl = (keyData & Keys.Control) == Keys.Control;
             if (k == Keys.Enter)
             {
                 Submit();
@@ -1073,16 +1416,33 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             }
             if (k == Keys.Escape)
             {
-                int now = Environment.TickCount;
-                if (_lastEscTick != 0 && unchecked(now - _lastEscTick) <= 800)
+                _lastEscTick = Environment.TickCount;
+                if (_busy) StopTask();
+                else HideBar();
+                return true;
+            }
+            if (ctrl && k == Keys.N)
+            {
+                if (_input != null)
                 {
-                    _lastEscTick = 0;
-                    StopTask();
+                    _input.Text = "";
+                    try { _input.Focus(); } catch { }
                 }
-                else
-                {
-                    _lastEscTick = now;
-                }
+                return true;
+            }
+            if (ctrl && (k == Keys.Oemplus || k == Keys.Add))
+            {
+                ZoomBy(0.1f);
+                return true;
+            }
+            if (ctrl && (k == Keys.OemMinus || k == Keys.Subtract))
+            {
+                ZoomBy(-0.1f);
+                return true;
+            }
+            if (ctrl && (k == Keys.D0 || k == Keys.NumPad0))
+            {
+                ZoomTo(1f);
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
@@ -1184,7 +1544,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 }
                 _recognizer.RecognizeAsync(RecognizeMode.Multiple);
                 _voiceOn = true;
-                if (_micBtn != null) _micBtn.BackColor = Color.FromArgb(0x1F, 0x3A, 0x2A);
+                if (_micBtn != null) { _micBtn.Active = true; _micBtn.Invalidate(); }
                 SetStatus("正在听… 说完自动提交");
                 return true;
             }
@@ -1193,7 +1553,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
                 try { if (_recognizer != null) _recognizer.Dispose(); } catch { }
                 _recognizer = null;
                 _voiceOn = false;
-                if (_micBtn != null) _micBtn.BackColor = ColButton;
+                if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
                 return false;
             }
         }
@@ -1201,7 +1561,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private void StopVoice()
         {
             _voiceOn = false;
-            if (_micBtn != null) _micBtn.BackColor = ColButton;
+            if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
             try { if (_recognizer != null) _recognizer.RecognizeAsyncStop(); } catch { }
         }
 
@@ -2609,65 +2969,369 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         }
     }
 
-    // ---- the agent's own pointer ------------------------------------------
-    // A borderless, click-through (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
-    // WS_EX_TOOLWINDOW), topmost 32x32 window drawn as a blue arrow with a white
-    // outline. Magenta is the transparency key, so nothing else shows.
-    // Every Win32 call here runs on whichever thread calls it (the agent thread
-    // slides it with SetWindowPos); the form's handle is created once on the UI
-    // thread and handed over as IntPtr, so no WinForms property is touched from
-    // another thread.
-    internal sealed class AgentCursorForm : Form
+    // ---- local diagnostics -------------------------------------------------
+    // Paint / timer code in a tray-less background bar must never raise the
+    // modal ".NET Framework" crash dialog: every failure is I/O-logged to
+    // %USERPROFILE%\.deepdive\overlay-error.log and the bar keeps running.
+    internal static class Diag
     {
-        public const int CURSOR_SIZE = 32;
-        public const int TIP_OFFSET = 2;
+        public static void Log(string where, Exception ex)
+        {
+            try
+            {
+                string up = Environment.GetEnvironmentVariable("USERPROFILE");
+                if (up == null || up.Length == 0) up = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (up == null || up.Length == 0) return;
+                string d = Path.Combine(up, ".deepdive");
+                Directory.CreateDirectory(d);
+                File.AppendAllText(Path.Combine(d, "overlay-error.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + where + "] " +
+                    (ex == null ? "(no exception)" : ex.ToString()) + "\n",
+                    new UTF8Encoding(false));
+            }
+            catch { }
+        }
+    }
+
+    // ---- theme -------------------------------------------------------------
+    // SPEC4: the DeepSeek tint is #4D6BFA; the other entries are reserved so a
+    // different theme only has to switch Tint.Active.
+    internal sealed class Tint
+    {
+        public readonly string Name;
+        public readonly Color Value;
+
+        public Tint(string name, int r, int g, int b)
+        {
+            Name = name;
+            Value = Color.FromArgb(r, g, b);
+        }
+
+        public static readonly Tint DeepSeek = new Tint("deepseek", 0x4D, 0x6B, 0xFA);
+        public static readonly Tint Teal = new Tint("teal", 15, 153, 158);
+        public static readonly Tint Pink = new Tint("pink", 219, 77, 143);
+        public static readonly Tint Amber = new Tint("amber", 219, 148, 26);
+        public static readonly Tint Sky = new Tint("sky", 18, 148, 214);
+
+        public static Tint Active { get { return DeepSeek; } }
+    }
+
+    // ---- drawing helpers shared by the bar and the cursor -------------------
+    internal static class Gfx
+    {
+        public static GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = radius * 2f;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d < 1f) d = 1f;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        public static Color Scale(Color c, float f)
+        {
+            int r = (int)Math.Round(c.R * f);
+            int g = (int)Math.Round(c.G * f);
+            int b = (int)Math.Round(c.B * f);
+            if (r < 0) r = 0; if (r > 255) r = 255;
+            if (g < 0) g = 0; if (g > 255) g = 255;
+            if (b < 0) b = 0; if (b > 255) b = 255;
+            return Color.FromArgb(c.A, r, g, b);
+        }
+    }
+
+    // ---- the round mic / stop buttons of the command capsule ----------------
+    internal sealed class GlyphButton : Control
+    {
+        public const int KindMic = 0;
+        public const int KindStop = 1;
+
+        public int Kind = KindMic;
+        public bool Active;
+        private bool _hover;
+        private bool _down;
+
+        public GlyphButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float w = Width, h = Height;
+            float d = Math.Min(w, h);
+            RectangleF circle = new RectangleF((w - d) / 2f, (h - d) / 2f, d, d);
+
+            if (Kind == KindMic)
+            {
+                int a = _down ? 96 : (_hover ? 76 : 42);
+                if (Active) a = 130;
+                Color fill = Active ? Color.FromArgb(120, 0x3F, 0xB9, 0x50) : Color.FromArgb(a, 255, 255, 255);
+                using (SolidBrush b = new SolidBrush(fill)) g.FillEllipse(b, circle);
+                using (SolidBrush b = new SolidBrush(Color.White))
+                {
+                    float bw = d * 0.072f;
+                    float gap = d * 0.105f;
+                    float[] hs = new float[] { 0.24f, 0.40f, 0.30f };
+                    float total = 3f * bw + 2f * gap;
+                    float x0 = (w - total) / 2f;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float bh = d * hs[i];
+                        float y0 = (h - bh) / 2f;
+                        using (GraphicsPath p = Gfx.RoundRect(new RectangleF(x0 + i * (bw + gap), y0, bw, bh), bw / 2f))
+                        using (SolidBrush s = new SolidBrush(Color.White))
+                            g.FillPath(s, p);
+                    }
+                }
+            }
+            else
+            {
+                int wv = _down ? 232 : (_hover ? 255 : 246);
+                using (SolidBrush b = new SolidBrush(Color.FromArgb(wv, wv, wv)))
+                    g.FillEllipse(b, circle);
+                float sq = d * 12f / 38f;
+                float rad = d * 3f / 38f;
+                RectangleF q = new RectangleF((w - sq) / 2f, (h - sq) / 2f, sq, sq);
+                using (GraphicsPath p = Gfx.RoundRect(q, rad))
+                using (SolidBrush s = new SolidBrush(Color.FromArgb((int)Math.Round(255 * 0.85), Color.Black)))
+                    g.FillPath(s, p);
+            }
+        }
+    }
+
+    // ---- cursor companion controller ----------------------------------------
+    // A 210x64 DIP, click-through, always-on-top window with per-pixel alpha
+    // (UpdateLayeredWindow + a 32bpp ARGB bitmap drawn with GDI+): the tinted
+    // tail-less pointer, its aura / shadow / glow, and the "DeepDive" name tag.
+    // It runs on its own STA thread; a 15 ms timer on that thread reads the
+    // shared state below, eases the pointer (0.28 s ease-in-out) and hides it
+    // when the idle timer runs out.
+    internal static class CursorCompanion
+    {
+        public static readonly object Sync = new object();
+        public static readonly Stopwatch Clock = Stopwatch.StartNew();
+
+        // shared state, guarded by Sync
+        public static bool Wanted;
+        public static bool Hold;
+        public static float CurX, CurY;
+        public static float FromX, FromY, ToX, ToY;
+        public static long AnimStart, AnimMs;
+        public static bool Animating;
+        public static long HideAt;
+
+        private static bool _started;
+        private static CursorWindow _window;
+        private static readonly ManualResetEvent Ready = new ManualResetEvent(false);
+
+        public static void EnsureStarted()
+        {
+            lock (Sync)
+            {
+                if (_started) return;
+                _started = true;
+            }
+            try
+            {
+                Thread t = new Thread(CursorThread);
+                t.IsBackground = true;
+                t.Name = "deepdive-cursor";
+                t.SetApartmentState(ApartmentState.STA);
+                t.Start();
+                Ready.WaitOne(2500);
+            }
+            catch { }
+        }
+
+        private static void CursorThread()
+        {
+            try
+            {
+                CursorWindow w = new CursorWindow();
+                IntPtr h = w.Handle;
+                _window = w;
+                Ready.Set();
+                Application.Run(new ApplicationContext(w));
+            }
+            catch
+            {
+                Ready.Set();
+            }
+        }
+
+        // A task started with no point yet: appear at (sx, sy) and stay visible
+        // for as long as the run lasts.
+        public static void BeginRun(int sx, int sy)
+        {
+            EnsureStarted();
+            lock (Sync)
+            {
+                Hold = true;
+                Wanted = true;
+                CurX = sx; CurY = sy;
+                FromX = sx; FromY = sy;
+                ToX = sx; ToY = sy;
+                Animating = false;
+                HideAt = 0;
+            }
+        }
+
+        // A step point: glide there in 0.28 s. Outside a run the companion hides
+        // 3.5 s after this last point.
+        public static void Point(int sx, int sy)
+        {
+            EnsureStarted();
+            lock (Sync)
+            {
+                long now = Clock.ElapsedMilliseconds;
+                if (!Wanted)
+                {
+                    Wanted = true;
+                    CurX = sx; CurY = sy;
+                    FromX = sx; FromY = sy;
+                    ToX = sx; ToY = sy;
+                    Animating = false;
+                }
+                else
+                {
+                    FromX = CurX; FromY = CurY;
+                    ToX = sx; ToY = sy;
+                    AnimStart = now;
+                    AnimMs = 280;
+                    Animating = true;
+                }
+                HideAt = Hold ? 0 : now + 3500;
+            }
+        }
+
+        public static void EndRun()
+        {
+            lock (Sync)
+            {
+                Hold = false;
+                if (!Wanted) return;
+                HideAt = Clock.ElapsedMilliseconds + 1800;
+            }
+        }
+
+        public static void HideNow()
+        {
+            lock (Sync)
+            {
+                Wanted = false;
+                Animating = false;
+                Hold = false;
+                HideAt = 0;
+            }
+        }
+    }
+
+    // ---- the companion window (per-pixel alpha) ------------------------------
+    internal sealed class CursorWindow : Form
+    {
+        public const float W_DIP = 210f;
+        public const float H_DIP = 64f;
+        public const float TIP_DIP = 9f;
 
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
-        private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_LAYERED = 0x00080000;
-        private const int SW_HIDE = 0;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
         private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOACTIVATE = 0x0010;
-        private const uint SWP_SHOWWINDOW = 0x0040;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
+        private const int SW_SHOWNOACTIVATE = 4;
+        private const int SW_HIDE = 0;
+        private const int ULW_ALPHA = 2;
+
         [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
+        private struct POINT { public int X; public int Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SIZE { public int CX; public int CY; }
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct BLENDFUNCTION
         {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
         }
 
         [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint flags);
+        private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst,
+            ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
         [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        private static extern bool ShowWindow(IntPtr hwnd, int cmd);
         [DllImport("user32.dll")]
-        private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")]
-        private static extern bool IsWindow(IntPtr hWnd);
+        private static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("user32.dll")]
+        private static extern int GetDpiForWindow(IntPtr hwnd);
 
-        public AgentCursorForm()
+        private IntPtr _memDc = IntPtr.Zero;
+        private IntPtr _hBmp = IntPtr.Zero;
+        private IntPtr _oldBmp = IntPtr.Zero;
+        private System.Windows.Forms.Timer _timer;
+        private float _scale = 1f;
+        private int _pxW = 1;
+        private int _pxH = 1;
+        private bool _shown;
+        private int _lastTipX = int.MinValue;
+        private int _lastTipY = int.MinValue;
+
+        public CursorWindow()
         {
             FormBorderStyle = FormBorderStyle.None;
-            TopMost = true;
             ShowInTaskbar = false;
+            TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            BackColor = Color.Magenta;
-            TransparencyKey = Color.Magenta;
-            ClientSize = new Size(CURSOR_SIZE, CURSOR_SIZE);
+            AutoScaleMode = AutoScaleMode.None;
+            BackColor = Color.Black;
+            Text = "DeepDive Cursor";
             Location = new Point(-4000, -4000);
-            Text = "DeepDive AgentCursor";
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Size = new Size(1, 1);
+            SetStyle(ControlStyles.Opaque | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint, true);
         }
 
-        protected override bool ShowWithoutActivation
-        {
-            get { return true; }
-        }
+        protected override bool ShowWithoutActivation { get { return true; } }
 
         protected override CreateParams CreateParams
         {
@@ -2679,81 +3343,338 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
             }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            Graphics g = e.Graphics;
-            g.Clear(Color.Magenta);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        // UpdateLayeredWindow owns the pixels; the form never paints itself.
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void OnPaint(PaintEventArgs e) { }
 
-            // Tip of the arrow sits at (2,2) so the window at (x-2, y-2) points
-            // exactly at the target pixel.
-            PointF[] arrow = new PointF[]
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
             {
-                new PointF(2f, 2f),
-                new PointF(2f, 20f),
-                new PointF(6.4f, 15.8f),
-                new PointF(9.4f, 23.6f),
-                new PointF(12.6f, 22.2f),
-                new PointF(9.6f, 14.4f),
-                new PointF(16f, 14.4f)
-            };
-            using (GraphicsPath path = new GraphicsPath())
+                int dpi = 96;
+                try { dpi = GetDpiForWindow(Handle); }
+                catch { dpi = 96; }
+                if (dpi <= 0) dpi = 96;
+                _scale = dpi / 96f;
+            }
+            catch { _scale = 1f; }
+            BuildSurface();
+            _timer = new System.Windows.Forms.Timer();
+            _timer.Interval = 15;
+            _timer.Tick += OnTick;
+            _timer.Start();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            try { if (_timer != null) { _timer.Stop(); _timer.Dispose(); _timer = null; } } catch { }
+            ReleaseSurface();
+            base.OnHandleDestroyed(e);
+        }
+
+        private void ReleaseSurface()
+        {
+            try
             {
-                path.AddPolygon(arrow);
-                path.CloseFigure();
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(0x4C, 0x8D, 0xFF)))
-                    g.FillPath(fill, path);
-                using (Pen edge = new Pen(Color.White, 1.6f))
+                if (_memDc != IntPtr.Zero && _oldBmp != IntPtr.Zero) SelectObject(_memDc, _oldBmp);
+                if (_memDc != IntPtr.Zero) DeleteDC(_memDc);
+            }
+            catch { }
+            try { if (_hBmp != IntPtr.Zero) DeleteObject(_hBmp); } catch { }
+            _memDc = IntPtr.Zero;
+            _hBmp = IntPtr.Zero;
+            _oldBmp = IntPtr.Zero;
+        }
+
+        private void BuildSurface()
+        {
+            float s = _scale;
+            int w = (int)Math.Round(W_DIP * s);
+            int h = (int)Math.Round(H_DIP * s);
+            if (w < 8) w = 8;
+            if (h < 8) h = 8;
+            _pxW = w;
+            _pxH = h;
+            IntPtr hbmp;
+            using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
                 {
-                    edge.LineJoin = LineJoin.Round;
-                    g.DrawPath(edge, path);
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    try { PaintCompanion(g, s); }
+                    catch (Exception ex) { Diag.Log("cursor-paint", ex); }
+                }
+                hbmp = bmp.GetHbitmap(Color.FromArgb(0));
+            }
+            IntPtr screen = GetDC(IntPtr.Zero);
+            IntPtr mem = CreateCompatibleDC(screen);
+            IntPtr old = SelectObject(mem, hbmp);
+            ReleaseDC(IntPtr.Zero, screen);
+            ReleaseSurface();
+            _memDc = mem;
+            _hBmp = hbmp;
+            _oldBmp = old;
+        }
+
+        private static double EaseInOut(double t)
+        {
+            if (t < 0.5) return 4.0 * t * t * t;
+            double u = -2.0 * t + 2.0;
+            return 1.0 - (u * u * u) / 2.0;
+        }
+
+        private void OnTick(object sender, EventArgs e)
+        {
+            try
+            {
+                TickOnce();
+            }
+            catch (Exception ex)
+            {
+                Diag.Log("cursor", ex);
+            }
+        }
+
+        private void TickOnce()
+        {
+            lock (CursorCompanion.Sync)
+            {
+                long now = CursorCompanion.Clock.ElapsedMilliseconds;
+                if (!CursorCompanion.Wanted)
+                {
+                    if (_shown)
+                    {
+                        ShowWindow(Handle, SW_HIDE);
+                        _shown = false;
+                        _lastTipX = int.MinValue;
+                        _lastTipY = int.MinValue;
+                    }
+                    return;
+                }
+                if (CursorCompanion.Animating)
+                {
+                    long el = now - CursorCompanion.AnimStart;
+                    double t = CursorCompanion.AnimMs <= 0 ? 1.0 : (double)el / CursorCompanion.AnimMs;
+                    if (t < 0) t = 0;
+                    if (t >= 1.0) { t = 1.0; CursorCompanion.Animating = false; }
+                    double k2 = EaseInOut(t);
+                    CursorCompanion.CurX = (float)(CursorCompanion.FromX +
+                        (CursorCompanion.ToX - CursorCompanion.FromX) * k2);
+                    CursorCompanion.CurY = (float)(CursorCompanion.FromY +
+                        (CursorCompanion.ToY - CursorCompanion.FromY) * k2);
+                }
+                int tx = (int)Math.Round(CursorCompanion.CurX);
+                int ty = (int)Math.Round(CursorCompanion.CurY);
+                if (!_shown || tx != _lastTipX || ty != _lastTipY || CursorCompanion.Animating)
+                {
+                    Push(tx, ty);
+                    _lastTipX = tx;
+                    _lastTipY = ty;
+                }
+                if (!CursorCompanion.Hold && CursorCompanion.HideAt > 0 && now >= CursorCompanion.HideAt)
+                {
+                    CursorCompanion.Wanted = false;
+                    CursorCompanion.HideAt = 0;
+                    if (_shown)
+                    {
+                        ShowWindow(Handle, SW_HIDE);
+                        _shown = false;
+                    }
                 }
             }
-            using (SolidBrush dot = new SolidBrush(Color.White))
-                g.FillEllipse(dot, 3.6f, 4.2f, 2.8f, 2.8f);
         }
 
-        // Show (or move) the pointer so its tip is at screen (sx, sy). No activate.
-        public static void ShowAt(IntPtr handle, int sx, int sy)
+        // Push the cached 32bpp surface at the screen position whose pointer tip
+        // is (tipX, tipY): window top-left = tip - (9,9) DIP * dpi.
+        private void Push(int tipX, int tipY)
         {
-            if (handle == IntPtr.Zero || !IsWindow(handle)) return;
-            SetWindowPos(handle, HWND_TOPMOST, sx - TIP_OFFSET, sy - TIP_OFFSET, CURSOR_SIZE, CURSOR_SIZE,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
-
-        public static void HideWindow(IntPtr handle)
-        {
-            if (handle == IntPtr.Zero || !IsWindow(handle)) return;
-            ShowWindow(handle, SW_HIDE);
-        }
-
-        // ~120 ms glide (8 steps x 10 ms) from where the pointer is to (sx, sy).
-        public static void SlideTo(IntPtr handle, int sx, int sy, bool visible)
-        {
-            if (handle == IntPtr.Zero || !IsWindow(handle)) return;
-            int ex = sx - TIP_OFFSET, ey = sy - TIP_OFFSET;
-            RECT r;
-            if (!visible || !GetWindowRect(handle, out r))
+            if (_memDc == IntPtr.Zero) return;
+            POINT dst;
+            dst.X = (int)Math.Round(tipX - TIP_DIP * _scale);
+            dst.Y = (int)Math.Round(tipY - TIP_DIP * _scale);
+            SIZE size;
+            size.CX = _pxW;
+            size.CY = _pxH;
+            POINT src;
+            src.X = 0;
+            src.Y = 0;
+            BLENDFUNCTION bf;
+            bf.BlendOp = 0;            // AC_SRC_OVER
+            bf.BlendFlags = 0;
+            bf.SourceConstantAlpha = 255;
+            bf.AlphaFormat = 1;        // AC_SRC_ALPHA
+            if (!_shown)
             {
-                ShowAt(handle, sx, sy);
-                return;
+                ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                _shown = true;
             }
-            int fx = r.Left, fy = r.Top;
-            int dx = ex - fx, dy = ey - fy;
-            if (Math.Abs(dx) < 2 && Math.Abs(dy) < 2)
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            UpdateLayeredWindow(Handle, IntPtr.Zero, ref dst, ref size, _memDc, ref src, 0, ref bf, ULW_ALPHA);
+        }
+
+        // ---- painting (DIP * scale, GDI+) ----------------------------------
+        private static void PaintCompanion(Graphics g, float s)
+        {
+            Color tint = Tint.Active.Value;
+
+            // two soft aura ellipses under the pointer (42x34 @ (-4,8), 26x20 @ (4,13))
+            DrawAura(g, (6f - 4f) * s, (6f + 8f) * s, 42f * s, 34f * s, tint, 0.34f);
+            DrawAura(g, (6f + 4f) * s, (6f + 13f) * s, 26f * s, 20f * s, tint, 0.68f);
+
+            using (GraphicsPath path = PointerPath(s))
             {
-                ShowAt(handle, sx, sy);
-                return;
+                // black shadow (r2.5, y1.5) and tint glow (r8, y4)
+                DrawHalo(g, path, 0f, 1.5f * s, 2.5f * s, Color.Black, 0.45f);
+                DrawHalo(g, path, 0f, 4f * s, 8f * s, tint, 0.55f);
+
+                RectangleF b = path.GetBounds();
+                Color top = tint;
+                Color bottom = Gfx.Scale(tint, 0.90f);
+                using (LinearGradientBrush lb = new LinearGradientBrush(
+                    new PointF(b.Left, b.Top - 1f), new PointF(b.Left, b.Bottom + 1f), top, bottom))
+                {
+                    g.FillPath(lb, path);
+                }
+                using (Pen pen = new Pen(Color.FromArgb((int)Math.Round(255 * 0.62), Color.White), 0.75f * s))
+                {
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawPath(pen, path);
+                }
             }
-            int steps = 8;
-            for (int i = 1; i <= steps; i++)
+
+            DrawNameTag(g, s, tint);
+        }
+
+        // Tail-less teardrop pointer: tip at (9,9), a 10 DIP radius body whose
+        // two tangent lines meet the tip, spanning roughly 22 x 23 DIP.
+        private static GraphicsPath PointerPath(float s)
+        {
+            float tx = 9f, ty = 9f;
+            float cx = 20.5f, cy = 21.5f, r = 10f;
+            float dx = cx - tx, dy = cy - ty;
+            double d = Math.Sqrt(dx * dx + dy * dy);
+            double a = Math.Asin(r / d);
+            double baseAng = Math.Atan2(dy, dx);
+            double a1 = baseAng + a;
+            double a2 = baseAng - a;
+            float p1x = (float)(cx + r * Math.Cos(a1));
+            float p1y = (float)(cy + r * Math.Sin(a1));
+            float p2x = (float)(cx + r * Math.Cos(a2));
+            float p2y = (float)(cy + r * Math.Sin(a2));
+            float deg1 = (float)(a1 * 180.0 / Math.PI);
+            float sweep = (float)(360.0 - 2.0 * a * 180.0 / Math.PI);
+            GraphicsPath p = new GraphicsPath();
+            p.StartFigure();
+            p.AddLine(tx * s, ty * s, p1x * s, p1y * s);
+            p.AddArc((cx - r) * s, (cy - r) * s, 2f * r * s, 2f * r * s, deg1, sweep);
+            p.AddLine(p2x * s, p2y * s, tx * s, ty * s);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static void DrawAura(Graphics g, float x, float y, float w, float h, Color c, float alpha)
+        {
+            if (w <= 0 || h <= 0) return;
+            using (GraphicsPath gp = new GraphicsPath())
             {
-                int x = fx + (int)Math.Round((double)dx * i / steps);
-                int y = fy + (int)Math.Round((double)dy * i / steps);
-                SetWindowPos(handle, HWND_TOPMOST, x, y, CURSOR_SIZE, CURSOR_SIZE, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                Thread.Sleep(10);
+                gp.AddEllipse(x, y, w, h);
+                using (PathGradientBrush pgb = new PathGradientBrush(gp))
+                {
+                    pgb.CenterColor = Color.FromArgb((int)Math.Round(255 * alpha), c);
+                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, c) };
+                    pgb.CenterPoint = new PointF(x + w * 0.5f, y + h * 0.5f);
+                    g.FillPath(pgb, gp);
+                }
+            }
+        }
+
+        // Cheap blur: stacked outlines + fills of growing width, outermost first.
+        private static void DrawHalo(Graphics g, GraphicsPath path, float dx, float dy, float blur,
+            Color color, float alpha)
+        {
+            const int steps = 8;
+            using (GraphicsPath p = (GraphicsPath)path.Clone())
+            {
+                if (dx != 0f || dy != 0f)
+                {
+                    using (Matrix m = new Matrix())
+                    {
+                        m.Translate(dx, dy);
+                        p.Transform(m);
+                    }
+                }
+                int a = (int)Math.Round(255 * alpha / steps * 0.9f);
+                if (a < 1) a = 1;
+                for (int i = steps; i >= 1; i--)
+                {
+                    float grow = blur * i / steps;
+                    using (Pen pen = new Pen(Color.FromArgb(a, color), Math.Max(0.5f, grow * 2f)))
+                    {
+                        pen.LineJoin = LineJoin.Round;
+                        g.DrawPath(pen, p);
+                    }
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(a, color)))
+                        g.FillPath(b, p);
+                }
+            }
+        }
+
+        // Rounded name tag at (24,24): tint fill, white 11pt semibold text,
+        // 8 x 3.5 DIP padding, 0.28 alpha white edge, black shadow r3 y1.5,
+        // never wider than 168 DIP.
+        private static void DrawNameTag(Graphics g, float s, Color tint)
+        {
+            string text = "DeepDive";
+            Font font = null;
+            try { font = new Font(new FontFamily("Segoe UI Semibold"), 11f, FontStyle.Regular); }
+            catch { font = null; }
+            if (font == null)
+            {
+                try { font = new Font(new FontFamily("Segoe UI"), 11f, FontStyle.Bold); }
+                catch { font = null; }
+            }
+            if (font == null) font = new Font(FontFamily.GenericSansSerif, 11f, FontStyle.Bold);
+
+            using (font)
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
+            {
+                sf.FormatFlags |= StringFormatFlags.NoWrap;
+                sf.Alignment = StringAlignment.Near;
+                sf.LineAlignment = StringAlignment.Center;
+                SizeF ts = g.MeasureString(text, font, 10000, sf);
+                float lh = font.GetHeight(g);
+                if (ts.Height > lh) lh = ts.Height;
+                float padX = 8f * s;
+                float padY = 3.5f * s;
+                float w = ts.Width + 2f * padX;
+                float h = lh + 2f * padY;
+                float maxW = 168f * s;
+                if (w > maxW) w = maxW;
+                float x = 24f * s;
+                float y = 24f * s;
+                using (GraphicsPath tag = Gfx.RoundRect(new RectangleF(x, y, w, h), h * 0.5f))
+                {
+                    DrawHalo(g, tag, 0f, 1.5f * s, 3f * s, Color.Black, 0.28f);
+                    using (SolidBrush b = new SolidBrush(tint)) g.FillPath(b, tag);
+                    using (Pen p = new Pen(Color.FromArgb((int)Math.Round(255 * 0.28), Color.White), 0.6f * s))
+                    {
+                        p.LineJoin = LineJoin.Round;
+                        g.DrawPath(p, tag);
+                    }
+                }
+                RectangleF tr = new RectangleF(x + padX, y, w - 2f * padX, h);
+                if (ts.Width > w - 2f * padX)
+                {
+                    sf.Trimming = StringTrimming.EllipsisCharacter;
+                    sf.FormatFlags |= StringFormatFlags.NoClip;
+                }
+                using (SolidBrush tb = new SolidBrush(Color.White))
+                    g.DrawString(text, font, tb, tr, sf);
             }
         }
     }
@@ -3224,7 +4145,7 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
     // ---- entry point ------------------------------------------------------
     internal static class Program
     {
-        public const string VERSION = "0.4.0";
+        public const string VERSION = "0.5.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -3329,8 +4250,17 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
         private static int RunActFile(string path, Config cfg)
         {
             string raw;
-            try { raw = File.ReadAllText(path, Encoding.UTF8); }
-            catch (Exception ex) { WriteOut("读取动作文件失败: " + ex.Message); return 1; }
+            string arg = path == null ? "" : path;
+            // Accept either a path to a JSON file or the JSON array itself.
+            if (arg.TrimStart().StartsWith("[", StringComparison.Ordinal))
+            {
+                raw = arg;
+            }
+            else
+            {
+                try { raw = File.ReadAllText(arg, Encoding.UTF8); }
+                catch (Exception ex) { WriteOut("读取动作文件失败: " + ex.Message); return 1; }
+            }
             if (raw.Length > 0 && raw[0] == '\uFEFF') raw = raw.Substring(1);
             List<object> list;
             try
@@ -3458,12 +4388,28 @@ set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            try
+            {
+                // Never let the modal ".NET Framework" crash dialog pop over the
+                // user's work: log and keep the bar alive.
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te)
+                {
+                    Diag.Log("ui-thread", te.Exception);
+                };
+                AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue)
+                {
+                    Diag.Log("unhandled", ue.ExceptionObject as Exception);
+                };
+            }
+            catch { }
             OverlayForm form = new OverlayForm(cfg, opt.Smoke);
             // Force handle creation so the global hotkey is live while the bar
             // is still hidden (the hotkey is the only way to bring it up).
             IntPtr handle = form.Handle;
             if (handle == IntPtr.Zero) return 2;
             if (opt.Smoke) form.ShowBar();
+            else form.HideAtStartup();
             Application.Run(new ApplicationContext(form));
             return 0;
         }

@@ -39,24 +39,35 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 
 | 你做的 | 它做的 |
 | --- | --- |
-| 按 **Ctrl+Space** | 屏幕顶部中央弹出小条（约 560×74，置顶、无边框、不出现在任务栏），输入框已聚焦 |
-| 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → `SendInput` 动鼠标键盘 → 再截一张，循环到 `done:true` |
-| 它干活的时候 | 屏幕上多一支**它自己的蓝色箭头**（独立小窗，点不到、不抢焦点），每一步动作先滑到目标点；你原来的光标位置在任务开始时被记住，结束时你没动过就还回去 |
+| 按 **Ctrl+Alt+Space**（主热键；微软拼音占着 Ctrl+Space 时用它） | 屏幕顶部中央弹出命令条（560×56 胶囊 + 40 高状态药丸，置顶、无边框、不进任务栏），输入框已聚焦；再按收起。Ctrl+Space 没被占用时也一并注册 |
+| 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → 按动作清单动手 → 再截一张，循环到 `done:true` |
+| 它干活的时候 | 屏幕上多一支 **Skydive 样式的它自己的鼠标**：210×64 逐像素透明小窗，无尾 `#4D6BFA` 蓝指针 + 白色描边 + 光晕，旁边一枚 `DeepDive` 名牌胶囊；任务开始出现，每个动作点用 0.28 s ease-in-out 滑过去，最后一次动作 3.5 s 后 / 任务结束 1.8 s 后隐去。**普通点击不再移动你的物理鼠标** |
+| 它怎么点 | 优先 UIA 模式（`Invoke` / `Toggle` / `SelectionItem` / `Expand`，文本框 `SetFocus`）→ 其次 `PostMessage` 鼠标消息 → 都不行才短暂借用真实指针（`SetCursorPos` + `SendInput`）并立刻还原；结果串带 `[uia\|post\|real]`。`move` 只动 overlay 自己的指针，`scroll` / `drag` 也先走 `PostMessage` |
 | 它按控件办事 | 每步除了截图还收到前台窗口的**控件树摘要**（≤40 行）：于是能按名字点按钮、往输入框填值、把窗口拉到前台、开程序、贴一段文本 |
 | 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
-| 按 **Esc Esc** / **Ctrl+Alt+Q** / 点「停止」 | 当前任务立刻停手；`Ctrl+Alt+Q` 是全局急停（50 ms 轮询） |
-| 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续 |
+| 按 **Esc** / **Ctrl+Alt+Q** / 点停止钮 | Esc：有任务就停，空闲则收起面板；`Ctrl+Alt+Q` 是全局急停（50 ms 轮询）；停止钮同理 |
+| 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续（判据是你自己是否在动，不是光标停在哪） |
+| 缩放 / 挪位置 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 0.7–1.6 缩放整个面板；按住背景可拖动，位置与缩放分别记在 `%USERPROFILE%\.deepdive\overlay-pos.txt` / `overlay-scale.txt` |
 | 它说完了 | 状态行显示「完成: <它的一句话总结>」 |
+
+![DeepDive 自己的鼠标：无尾蓝色指针 + DeepDive 名牌](assets/cursor.png)
 
 ```powershell
 node bin/deepdive.mjs overlay                                   # 启动（缺 exe 或源码更新会先编一次，约 1 秒）
 node bin/deepdive.mjs overlay --check                           # 只打印解析后的配置 JSON（API key 打码），不开窗
-node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+space、--max-width N
+node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+alt+space、--max-width N
 ```
 
-**overlay 0.4.0 新增**：
+**overlay 0.5.0 新增**：
 
-- **自己的光标** —— 独立小窗（约 32×32，置顶、`WS_EX_NOACTIVATE` 不抢焦点）画一支 `#4C8DFF` 的箭头：任务开始时出现，动作时 ~120 ms 滑到目标点（窗口左上角 `(x-2, y-2)`，尖端对着目标），`done` / 停止 / 出错就隐藏。真实点击仍走 `SendInput`。
+- **Skydive 样式游标伴随窗** —— 210×64 DIP、`UpdateLayeredWindow` 逐像素透明的置顶点击穿透窗（`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`）：自定义无尾蓝色指针（DeepSeek 色 `#4D6BFA`，白边 0.62 α、黑色阴影 + 主题色 glow + 两团柔光）、`DeepDive` 圆角名牌；尖端在窗口 `(9,9)`，按 `(9,9)` 对齐目标点，0.28 s ease-in-out 滑行；最后一次动作 3.5 s、任务结束 1.8 s 后隐藏。
+- **真正独立的指针** —— `VirtualClick` 三级：UI Automation `FromPoint` 的 `Invoke` / `Toggle` / `SelectionItem` / `Expand`（Edit / Document 走 `SetFocus`）→ `PostMessage` 鼠标消息（`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`，双击用 `DBLCLK`）→ 最后才短暂 `SetCursorPos` + `SendInput` 并立刻还原。`move` 不再碰系统光标；`scroll` / `drag` 先试 `PostMessage`；暂停判据是「用户在动鼠标 → 等 700 ms 静止」。
+- **Skydive 同款命令条** —— 560×56 胶囊（圆角 28、`#272727` 深玻璃），caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 圆麦克风钮、38 白圆停止钮（中心黑色圆角方块），下方 40 高状态药丸；顶部居中、距工作区顶 24 DIP、可拖动记忆位置，`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放 0.7–1.6 并记忆。
+- **热键** —— 主热键 **Ctrl+Alt+Space**（微软拼音占用 Ctrl+Space），Ctrl+Space 空闲时同时注册；`--hotkey` 覆盖；`Ctrl+N` 清空输入；`Esc` 停任务 / 收起空闲条。
+- **健壮性** —— 动作失败反馈为 `动作 X 失败: …`（不中止），连续 3 步失败才停；`focus_window` 找不到窗口时列出当前可见窗口标题；新增 `--act <file.json>` 用同一套动作执行路径跑动作数组（不调模型、不开窗，逐条打印 `ok:` / `fail:`）。
+
+**0.4.0 起已有**：
+
 - **UI Automation** —— 每步多一段前台窗口的控件树摘要（ControlType / Name / 屏幕矩形，最多 40 行、1600 字符）；新增 5 个动作：`click_text`（按名字/角色找控件再点）、`set_text`（`ValuePattern` 填值，不支持就 Ctrl+A + 逐字输入）、`focus_window`（还原 + 置前）、`launch`（`Process.Start`，失败退 Win+R）、`paste`（STA 线程剪贴板 + Ctrl+V）。
 - **Action speed** —— `DEEPDIVE_ACTION_SPEED=deliberate|balanced|fast`（默认 `balanced`）：动作之间停顿 180 / 80 / 25 ms，click 的 down→up 40 / 15 / 5 ms。
 - **自定义指令** —— `%USERPROFILE%\.deepdive\instructions.md`（UTF-8，≤2000 字符），**每次任务开始时重读**并追加到 system prompt 末尾。
@@ -65,13 +76,16 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 ```powershell
 # 只导控件树看它认得出什么，不发一次模型请求
 .\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
+
+# 不开窗、不调模型，用同一套动作路径跑一个动作数组（屏幕像素）
+.\overlay\bin\DeepDiveOverlay.exe --act actions.json
 ```
 
 **这就是默认的前端。** 跟 Skydive 的用法一致：按热键唤出、说完就动、随时补一句、随时停、你一动手它就暂停。
 **DSH 工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是给 agent 用的编程接口，overlay 是给人用的那条路。**
 两者共用同一份 DSH 凭据（`opencode-go` 的 `baseURL` + API key）：overlay 直接 `POST {baseURL}/chat/completions`，不经过 DSH 会话。
 
-窗口、热键表、循环协议（模型回的 JSON）、**自己的光标与 UI Automation（0.4.0）**、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
+窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
 overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
 
 ## 快速开始
@@ -86,7 +100,7 @@ node bin/deepdive.mjs doctor
 # 3. 装进 DSH 的 desktop profile
 node bin/deepdive.mjs install --profile desktop
 
-# 4. 桌面小条（Skydive 手感）：启动后按 Ctrl+Space 唤出，说完它就动手
+# 4. 桌面小条（Skydive 手感）：启动后按 Ctrl+Alt+Space 唤出，说完它就动手
 node bin/deepdive.mjs overlay
 
 # 5. 重启 DSH，然后在对话里说一句：
@@ -218,6 +232,8 @@ docs/                       架构、overlay 与 Skydive 功能对照
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
 - **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
 - **UIA 只看前台窗口**：控件树摘要封顶 40 行 / 1600 字符、最多遍历 400 个 descendant，超了截断（`…（已截断）`）；UIA 读不到就只留一行 `[UI] (不可用: …)`。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
+- **独立指针的三级路径**：UIA 模式只覆盖普通的左键单击，右键 / 多击 / 控件不支持时落到 `PostMessage`，窗口消息也不接受时才短暂借用真实指针并立刻还原。
+- **命令条主题固定**：DeepSeek 蓝 `#4D6BFA`，无主题 / 皮肤切换；缩放 0.7–1.6、位置可拖动并记忆。
 - **零第三方依赖**：不引任何 npm 包，也不引任何非 Windows 自带的程序集。
 - **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。
 

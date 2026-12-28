@@ -1,44 +1,60 @@
-# DeepDive Overlay —— Skydive 手感（桌面小条）
+# DeepDive Overlay —— Skydive 手感（命令条 + 自己的鼠标）
 
 `DeepDiveOverlay.exe`（源码 `overlay/DeepDiveOverlay.cs`，用系统自带 `csc.exe` 编译）是 DeepDive 的**人用前端**：
-一个常驻、无边框、置顶、不在任务栏出现的 WinForms 小条。它自己截屏、自己问模型、自己 `SendInput` 动鼠标键盘，
+一个常驻、无边框、置顶、不在任务栏出现的 WinForms 面板。它自己截屏、自己问模型、用**它自己的指针**（0.5.0）动手，
 用法节奏跟 Skydive 一致：**按热键唤出 → 打字或说话 → 它立刻开始动手 → 你随时补一句 → 随时停 → 你一动鼠标它就暂停**。
 
-本页对应 **overlay 0.4.0**：在看屏循环之上加了**自己的光标**（§4）、**UI Automation**（§5）与两个更像 Skydive 的设置（§6）。
+本页对应 **overlay 0.5.0**：Skydive 样式游标伴随窗 + 真正独立的指针（§4）、Skydive 同款命令条（§1）、新热键（§2）、更稳的失败反馈与 `--act`（§3/§10）。
 
 DSH 的四个工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是**给 agent 用的编程接口**；
 overlay 是**给人用的那条路**。两者互不依赖，但共用同一份 DSH 凭据（见「配置解析」）。全部代码为本仓库原创，不含 Skydive 代码。
 
-## 1. 窗口
+## 1. 窗口：Skydive 同款命令条（0.5.0）
+
+一个 600 × 136 DIP 的无边框置顶窗口，区域是**两个胶囊**（命令条 + 状态药丸）。所有度量都按 `DIP × dpi/96 × zoom` 计算，缩放时左上角不动、字体一起缩。
+
+![DeepDive Overlay 悬浮条](../assets/overlay.png)
 
 | 项 | 值 |
 | --- | --- |
-| 位置 | 鼠标所在显示器的工作区顶部**居中**（`Screen.FromPoint(GetCursorPos()).WorkingArea`） |
-| 尺寸 | 约 560 × 74 px，`FormBorderStyle.None`、`TopMost`、`ShowInTaskbar=false`、`StartPosition=Manual` |
-| 主题 | 深色，`BackColor = #0B0F14`，状态行 `#7E8B99` |
-| 第一行左 | 状态点 ●：idle 灰 / working 绿（500 ms 定时器轻微脉动）/ paused 琥珀 |
-| 第一行中 | 单行 `TextBox`，占位提示 `让 DeepDive 看屏幕并动手…  Enter 开始 · Esc Esc 停止` |
-| 第一行右 | `停止` 按钮 + `🎙` 语音按钮（best-effort，见「限制」） |
-| 第二行 | 状态行：`就绪 · Ctrl+Space 唤醒` / `思考: <thought ≤110 字> · 第 N 步 · <动作摘要>` / `已暂停（检测到你动了鼠标）` / `完成: <thought>` |
+| 面板 | 600 × 136 DIP，`FormBorderStyle.None`、`TopMost`、`ShowInTaskbar=false`、`StartPosition=Manual` |
+| 位置 | 鼠标所在显示器的工作区顶部**居中**，顶边距 24 DIP；拖动后记住左上角（并夹在虚拟屏幕内） |
+| 命令条 | 560 × 56 DIP 胶囊（圆角 28），深玻璃：白 0.16 α 覆 0.78 不透明底（空底上 ≈ `#272727`）；左内边距 22、右内边距 8 |
+| caption | 胶囊内左上（x+22、y+4），11pt semibold `#747474`：空闲 `新任务` / 任务中 `给正在跑的任务补充` |
+| 输入框 | 位于 x+22、y+24，宽 430 DIP 的单行 `TextBox`；17pt medium 白字，占位符 `Tell DeepDive what to do`（`#686868`），最多 2000 字符 |
+| 麦克风钮 | 38 圆（白 0.14 填充 ≈ `#454545`），波形符号，白 15pt；位置 x+464、y+9 |
+| 停止钮 | 38 白圆（x+514、y+9），中心 12×12 圆角方块（半径 3）黑 0.85 |
+| 状态药丸 | 命令条下方 8 DIP 处，560 × 40 DIP 胶囊（圆角 20），同色深玻璃，16pt semibold；文字左内边距 22 |
+| 状态文本 | 空闲 `就绪 · Ctrl+Alt+Space`（按当前主热键显示）；运行 `思考: <thought≤110> · 第 N 步 · <动作摘要>`；暂停 `已暂停（检测到你动了鼠标）`；完成 `完成: <thought>`；出错 `出错了: …` |
+| 主题 | 固定 DeepSeek 蓝 `#4D6BFA`（`Tint` 表里预留 teal / pink / amber / sky） |
+| 缩放 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`，0.7–1.6，步进 0.1（整个面板一起缩） |
+| 位置记忆 | `%USERPROFILE%\.deepdive\overlay-pos.txt`（`x,y`），拖动松手时写入 |
+| 缩放记忆 | `%USERPROFILE%\.deepdive\overlay-scale.txt`（`0.7`–`1.6` 浮点），每次缩放时写入 |
 
 ## 2. 热键与输入
 
 | 操作 | 行为 |
 | --- | --- |
-| **Ctrl+Space**（全局热键，`RegisterHotKey`，`MOD_CONTROL｜MOD_NOREPEAT` + `VK_SPACE`） | 显示 + 激活 + 聚焦输入框 / 再按收起 |
-| `--hotkey` | 支持 `ctrl`、`alt`、`shift`、`win` 修饰键 + 键名 `a`–`z`、`0`–`9`、`space`、`f1`–`f12`、`enter` … |
-| **Enter**（空闲时） | 用输入框里的文字开一个任务，输入框清空，小条留在原地 |
+| **Ctrl+Alt+Space**（主热键，`RegisterHotKey`，`--hotkey` 可覆盖） | 显示 + 激活 + 聚焦输入框 / 再按收起。主热键默认改成它，是因为 Windows 上微软拼音占着 Ctrl+Space |
+| **Ctrl+Space**（次热键，`MOD_CONTROL\|MOD_NOREPEAT` + `VK_SPACE`） | 主热键不是 Ctrl+Space 且系统没占用时**同时注册**，同样能唤出 / 收起 |
+| `--hotkey` | 覆盖主热键；支持 `ctrl`、`alt`、`shift`、`win` 修饰键 + 键名 `a`–`z`、`0`–`9`、`space`、`f1`–`f12`、`enter` … |
+| **Enter**（空闲时） | 用输入框里的文字开一个任务，输入框清空，面板留在原地 |
 | **Enter**（任务进行中） | 这句作为 **mid-flight instruction** 排队，下一步以 `用户补充: …` 注入模型，输入框清空 |
-| **Esc Esc**（800 ms 内两次，输入框内 + 表单级 `KeyPreview`） | 停止当前任务 |
+| **Esc**（运行中） | 停止当前任务 |
+| **Esc**（空闲） | 收起面板 |
+| **Ctrl+N** | 清空输入（新任务） |
+| **Ctrl+=** / **Ctrl+-** / **Ctrl+0** | 放大 / 缩小 / 缩放复原（0.7–1.6，步进 0.1） |
 | **Ctrl+Alt+Q** | 停止当前任务（`GetAsyncKeyState` 50 ms 轮询的表单定时器，与 host 的急停一致） |
 | **停止** 按钮 | 停止当前任务 |
-| **Alt+F4**（在小条上） | 停止一切并退出 |
+| **Alt+F4**（在面板上） | 停止一切并退出 |
+
+热键注册结果写在 `%USERPROFILE%\.deepdive\overlay-hotkey.txt`（`<热键>=ok|fail:<Win32 错误>` 与 `ctrl+space=ok|fail`），排障时看一眼即可。
 
 ## 3. 循环（一次任务）
 
 任务在后台线程跑，一次只跑一个。维度上限：40 步、每步 HTTP 120 s。
 
-**系统提示词**（发给模型的 JSON 契约，中文；下面是基本骨架，0.4.0 的动作清单另见 §5）：
+**系统提示词**（发给模型的 JSON 契约，中文；下面是基本骨架，动作清单另见 §5）：
 
 ```
 你是 DeepDive，一个能看屏幕、并替用户操作 Windows 电脑的助手（和 Skydive 一样的用法）。
@@ -61,13 +77,13 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 | # | 步骤 | 细节 |
 | --- | --- | --- |
 | 1 | 截图 | 截鼠标所在显示器 → GDI `StretchBlt` 缩到 `--max-width`（默认 1280，`HALFTONE`）→ JPEG 质量 80 → base64 |
-| 2 | 拼用户消息 | `第 N 步 · 截图 1280×800，对应屏幕 2560×1600（比例 2）` + 排队的 `用户补充: …` + `[UI] …` 控件树摘要（0.4.0，见 §5.1）+ `image_url` |
+| 2 | 拼用户消息 | `第 N 步 · 截图 1280×800，对应屏幕 2560×1600（比例 2）` + 排队的 `用户补充: …` + `[UI] …` 控件树摘要（见 §5.1）+ `image_url` |
 | 2b | 历史裁剪 | **只保留最新一张截图**：旧的 `image_url` 内容块换成 `{"type":"text","text":"[earlier screenshot omitted]"}`；消息数超过约 40 时保留 system + 最近 12 条 |
 | 2c | UI 摘要 | 前台窗口的 UIA 控件树，最多 40 行 / 1600 字符（ControlType 简写 + Name + 屏幕矩形）；读不到就只有一行 `[UI] (不可用: …)`，本轮照常继续 |
 | 3 | 请求 | `POST {baseURL}/chat/completions`，`Authorization: Bearer <key>`、`Content-Type: application/json`、有则带 `x-opencode-session`、始终带 `User-Agent: deepdive-overlay`；`max_tokens: 1200` |
 | 3b | 解析 | 取 `choices[0].message.content`（空则回退 `reasoning_content`），抽出第一个配平的 `{...}`（容忍 ``` 代码围栏） |
 | 3c | 坏回复 | 状态行显示原文，等 800 ms，追加一句「请用 JSON 回答」，继续下一步 |
-| 4 | 执行动作 | 按顺序 `SendInput`；**图上坐标 → 屏幕坐标**：`screenX = rect.X + imageX * rect.Width / imageW`（Y 同理）。0.4.0 起每次用到坐标前，**自己的光标**先滑过去（§4）；`click_text` / `set_text` / `focus_window` / `launch` / `paste` 走 UIA 或系统接口（§5） |
+| 4 | 执行动作 | 按顺序执行；**图上坐标 → 屏幕坐标**：`screenX = rect.X + imageX * rect.Width / imageW`（Y 同理）。用到坐标的动作先让**自己的指针**滑到目标点（§4.1）；`click` 走 `VirtualClick` 三级路径（1. UIA → 2. `PostMessage` → 3. 短暂借用真实指针并立刻还原），`move` 只动 overlay 自己的指针，`scroll` / `drag` 也先试 `PostMessage`；结果串带 `[uia\|post\|real]`（§4.2） |
 | 5 | 状态行 | `思考: …`（截 110 字）· `第 N 步` · 最后一个动作的摘要 |
 | 6 | 结束 / 容错 | `done:true` → `完成: <thought>`；40 步 → `达到步数上限`；单个动作失败**不中止**：以「动作 X 失败: …」反馈到下一步让模型改道（`focus_window` 找不到窗口时还会列出当前可见窗口，连续 3 步都有动作失败才停）；网络 / HTTP / JSON 错误 → `出错了: …` 并中止（不无限重试） |
 
@@ -77,27 +93,50 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 {"thought": "先把图例拖到右边", "actions": [{"type":"move","x":640,"y":410},{"type":"drag","from":{"x":640,"y":410},"to":{"x":980,"y":410},"duration_ms":300}], "done": false}
 ```
 
-## 4. 自己的光标（0.4.0）
+## 4. 自己的鼠标（游标伴随窗，0.5.0）
 
-任务跑起来时屏幕上多一支**和系统指针不一样的蓝色小箭头**：它跟着模型的动作走，任务一结束就消失。
+任务跑起来时屏幕上多一支 **Skydive 样式、看得见的**指针，它属于 overlay，不是系统光标。普通点击不再移动你的物理鼠标。
+
+![DeepDive 自己的鼠标：无尾蓝色指针 + DeepDive 名牌](../assets/cursor.png)
+
+### 4.1 伴随窗
 
 | 项 | 值 |
 | --- | --- |
-| 窗口 | 独立的 `AgentCursorForm`：无边框、`TopMost`、`ShowInTaskbar=false`，扩展样式 `WS_EX_TRANSPARENT｜WS_EX_NOACTIVATE｜WS_EX_TOOLWINDOW`，约 32×32 px |
-| 透明 | `BackColor = Color.Magenta` + `TransparencyKey = Color.Magenta`（不用 layered window） |
-| 外观 | 白描边的箭头 / 水滴形，填充 `#4C8DFF`，尖端附近一个小圆点，整体 1 px 亮边，抗锯齿 |
-| 何时出现 | 任务开始时显示在代理鼠标位置；那时还没有代理坐标就先藏着 |
-| 怎么走 | 动作要用到坐标时 `CursorTo(screenX, screenY)`：窗口左上角放到 `(x-2, y-2)`（让箭头尖端对着目标点），约 120 ms 滑行 |
-| 何时消失 | 任务 `done` / 停止 / 出错 → 隐藏 |
-| 抢不抢焦点 | 不抢：`WS_EX_NOACTIVATE` + `WS_EX_TRANSPARENT`，点不到也激活不了 |
+| 窗口 | `CursorWindow`：210 × 64 DIP，无边框、`TopMost`、`ShowInTaskbar=false`，扩展样式 `WS_EX_TRANSPARENT｜WS_EX_NOACTIVATE｜WS_EX_TOOLWINDOW｜WS_EX_LAYERED`；高于命令条 |
+| 透明 | `UpdateLayeredWindow` + 32bpp ARGB 位图（GDI+ 绘制后整块推上去），逐像素 alpha；点不到、不抢焦点 |
+| 指针 | 自定义闭合路径（**不是系统箭头、没有尾巴**）：尖端在窗口 `(9,9)`，水滴形主体半径 10、约 22 × 23 DIP；填充 `#4D6BFA`（顶部原色、底部 0.90），边缘白 0.62 α / 0.75 DIP 线宽 |
+| 光晕 | 黑色阴影 `0.45 α / r2.5 / y+1.5`；主题色 glow `0.55 α / r8 / y+4`；指针下方两团柔光椭圆 42×34 @(-4,8) 0.34 α、26×20 @(4,13) 0.68 α |
+| 名牌 | `(24,24)` 的圆角胶囊：主题色填充、白字 11pt semibold `DeepDive`，内边距 8×3.5、白描边 0.28 α / 0.6 DIP、黑阴影 0.28 α r3 y+1.5，最宽 168 DIP |
+| 主题色 | 默认 DeepSeek `#4D6BFA`（`Tint` 结构体预留 teal 15,153,158 / pink 219,77,143 / amber 219,148,26 / sky 18,148,214） |
+| 何时出现 | 任务开始：`BeginRun` 把它放在**真实光标右下 36 DIP**（每次再开任务多偏移 +24 / +28，并夹在虚拟屏幕内）；任务中一直可见（thinking 时停在最后一个点） |
+| 怎么走 | `Point(sx, sy)`：0.28 s ease-in-out 滑到动作点；窗口左上角 = 点 − (9,9)（尖端对齐）；只动 overlay 自己的指针 |
+| 何时隐藏 | 最后一次动作点之后 3.5 s，或任务结束（`done` / 停止 / 出错）之后 1.8 s；隐藏由独立 STA 线程的 15 ms 定时器执行 |
+| 首帧 | 任务开始还没坐标时先停在起始点；`--act` 无头模式默认不显示，`DEEPDIVE_TEST_CURSOR=1` 时照常显示 |
 
-真实点击还是 `SendInput`（系统指针会跟着过去），所以多做两件事照顾你的光标：
+### 4.2 真正独立的指针：三级路径
 
-- **任务开始时记住系统光标的位置**；
-- 任务结束（`done` 或停止）时，如果系统光标**还停在我们最后放下的位置**（你自己挪过就不算），就 `SetCursorPos` 还原回去；
-- 你物理移动鼠标 → 暂停判定照旧（§7），手停 700 ms 再继续。
+`VirtualClick(sx, sy, button, count)` 依次尝试，前一级成功就不碰系统光标：
 
-## 5. UI Automation：看控件 + 按控件操作（0.4.0）
+| 级 | 做法 | 结果标记 |
+| --- | --- | --- |
+| a · UI Automation | `AutomationElement.FromPoint(sx, sy)` 取该点元素 → `InvokePattern.Invoke()` → 否则 `TogglePattern.Toggle()` → `SelectionItemPattern.Select()` → `ExpandCollapsePattern.Expand()`；Edit / Document 且有 `ValuePattern` 时 `SetFocus()`。**只处理左键单击**（`count=1`） | `uia` |
+| b · 窗口消息 | `WindowFromPoint` → `ChildWindowFromPointEx`（`CWP_SKIPINVISIBLE｜CWP_SKIPDISABLED｜CWP_SKIPTRANSPARENT`）逐层下钻到最深子窗口 → `ScreenToClient` → `PostMessage`：`WM_MOUSEMOVE` → `WM_LBUTTONDOWN/UP`（右键 / 中键对应 `R/M`）→ `WM_MOUSEMOVE`；多击第二次起用 `WM_LBUTTONDBLCLK`，`wParam` 带 `MK_LBUTTON` | `post` |
+| c · 兜底 | 只有 a、b 都不行时：记住真实光标位置 → `SetCursorPos` → `SendInput` 点击 → **`finally` 里立刻 `SetCursorPos` 还原** → `SyncSysCursor` 同步暂停判据 | `real` |
+
+其他动作：
+
+| 动作 | 首选 | 兜底 |
+| --- | --- | --- |
+| `move` | `VirtualMove`：只移动 overlay 自己的指针（`move 虚拟 (x,y)`） | — |
+| `scroll` | 有坐标点时先 `PostMessage` `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`（`wParam = (Δ×120)<<16`，`lParam` 屏幕坐标） | `MoveTo` + `ScrollBy`（真实滚轮） |
+| `drag` | `PostMessage`：down@from → 10 步 `WM_MOUSEMOVE` → up@to；成功后指针滑到 to | `DragTo`（真实指针逐帧移动） |
+| `click_text` | 命中的元素能 `Invoke/Toggle/SelectionItem/Expand` 时直接用 UIA | 否则 `VirtualClick(元素中心)`，结果串带路径 |
+| `type` / `paste` / `key` / `set_text` / `focus_window` / `launch` / `wait` | 原样（§5） | — |
+
+`click` 的结果串形如 `click 412,236 ×1 [uia]`，`click_text` 形如 `click_text 文件 → MenuItem 文件 @ 402,34 [uia]` —— `uia|post|real` 一眼看出走了哪一级。
+
+## 5. UI Automation：看控件 + 按控件操作（0.4.0 起）
 
 除了像素坐标，overlay 现在还能**读前台窗口的控件树**并按名字 / 角色操作控件 —— 这是「会操作电脑」的那一半。
 编译时引 `UIAutomationClient.dll`、`UIAutomationTypes.dll`（`overlay/build.mjs` 找 WPF 目录或 GAC 后加 `/r:`，与 `System.Speech.dll` 同一套找法）。
@@ -130,13 +169,13 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 
 | type | 字段 | 行为 |
 | --- | --- | --- |
-| `click_text` | `text`（必填，包含匹配、不区分大小写）、`role?`（`button`/`edit`/`menuitem`/`tabitem`/`hyperlink`/`checkbox`/`radio`…）、`index?`（默认 `0`）、`count?` | 在前台窗口的 UIA 树里找 `Name` 包含 `text`（且 `ControlType` 匹配 `role`）的第 `index` 个元素 → 光标滑到元素中心 → `SetCursorPos` + 点击（默认 `left`）。找不到就报一条可读错误，**列出最像的几个候选名** |
+| `click_text` | `text`（必填，包含匹配、不区分大小写）、`role?`（`button`/`edit`/`menuitem`/`tabitem`/`hyperlink`/`checkbox`/`radio`…）、`index?`（默认 `0`）、`count?` | 在前台窗口的 UIA 树里找 `Name` 包含 `text`（且 `ControlType` 匹配 `role`）的第 `index` 个元素 → 指针滑到元素中心 → 元素支持 `Invoke/Toggle/SelectionItem/Expand` 就直接用 UIA，否则走 `VirtualClick(中心)`（`uia\|post\|real` 三级，§4.2）。找不到就报一条可读错误，**列出最像的几个候选名** |
 | `set_text` | `text?`（目标控件名）、`value`（必填） | 找 `Edit` / `Document` 控件（给了 `text` 就按 `Name` 匹配，没给就用 `AutomationElement.FocusedElement`）→ `ValuePattern.SetValue(value)`；不支持 ValuePattern 时退回「聚焦 + Ctrl+A + 逐字输入 `value`」 |
 | `focus_window` | `title`（必填，标题包含匹配） | `Process.GetProcesses()` + `MainWindowTitle`，或 P/Invoke `EnumWindows` 找窗口 → `ShowWindow(SW_RESTORE = 9)` → `SetForegroundWindow` → 等 120 ms |
 | `launch` | `target`（必填，如 `notepad`、`ms-settings:`、`explorer.exe`） | `Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })`；失败就退化成 Win+R：按 `win+r`，等 350 ms，输入 `target`，Enter，等 500 ms |
 | `paste` | `text`（必填） | 在 **STA 线程**上 `Clipboard.SetText(text)`，然后发 Ctrl+V |
 
-（`move` / `click` / `drag` / `scroll` / `type` / `key` / `wait` 保持原样；`click` 也会先让自己的光标滑过去。未知 `type` 照旧报错。）
+（`move` 只动 overlay 自己的指针；`click` / `scroll` / `drag` 按 §4.2 的三级路径走；未知 `type` 照旧报错。）
 
 **什么时候优先用它们（而不是像素坐标）**：
 
@@ -147,7 +186,7 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 - 多行文本、特殊字符，或目标不支持 `ValuePattern` → `paste` 比逐字 `type` 快且准；
 - 只有当像素坐标更合适时才回到 `click` / `drag`：**控件名说不清、UIA 树里没有**（画布、自绘界面、游戏 UI），或者摘要被截断看不全。
 
-## 6. 两个更像 Skydive 的设置（0.4.0）
+## 6. 更像 Skydive 的设置（0.4.0 起）
 
 ### 6.1 Action speed —— `DEEPDIVE_ACTION_SPEED`
 
@@ -169,18 +208,30 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 | 怎么用 | 追加到 system prompt 末尾：`\n\n用户的自定义指令：\n…` |
 | 文件不存在 | 什么都不加，行为同以前 |
 
+### 6.3 记住的位置、缩放与热键状态（0.5.0）
+
+| 文件 | 内容 | 何时写 |
+| --- | --- | --- |
+| `%USERPROFILE%\.deepdive\overlay-pos.txt` | `x,y`（像素） | 每次拖动松手；读取时夹回虚拟屏幕内 |
+| `%USERPROFILE%\.deepdive\overlay-scale.txt` | `0.7`–`1.6` 的浮点（如 `1.1`） | 每次 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| `%USERPROFILE%\.deepdive\overlay-hotkey.txt` | `<主热键>=ok\|fail:<Win32 错误>` 与 `ctrl+space=ok\|fail` | 每次创建窗口注册热键时 |
+
+没有位置文件时按「工作区顶部居中、顶边距 24 DIP」摆放；没有缩放文件时为 `1.0`。
+
 ## 7. 你一动手它就暂停
 
-执行每个动作**之前**检查：物理光标位置与「上一次我们自己放下的位置」相差 **> 4 px**，就认为用户动了鼠标 →
+执行每个动作**之前** `CheckPause()`：读真实光标位置，与**上一次采样**相比任一分量相差 **> 4 px**，就认为用户动了鼠标 →
 状态行 `已暂停（检测到你动了鼠标）`，之后每 50 ms 轮询一次，**一直等到鼠标静止 700 ms**（或按下停止）才继续。
+判据是「用户是否在动鼠标」，不再是「光标有没有离开我们放下的位置」。
+兜底路径（§4.2 的 `real`）自己挪动真实光标时会把采样同步成新位置（`SyncSysCursor`），不会被误判成用户。
 这跟「停止」是两回事：暂停不丢任务，只是把控制权暂时让回给你。
 
 ## 8. 停止路径（都落到同一个 `volatile bool stop`）
 
 | 路径 | 触发 |
 | --- | --- |
-| **Esc Esc** | 800 ms 内按两次 |
-| **Ctrl+Alt+Q** | 全局轮询（50 ms），随时有效，不需要聚焦小条 |
+| **Esc** | 运行中：停止当前任务；空闲：收起面板 |
+| **Ctrl+Alt+Q** | 全局轮询（50 ms），随时有效，不需要聚焦面板 |
 | **停止** 按钮 | 点一下 |
 | 关窗 | Alt+F4 → 停任务并退出进程 |
 
@@ -194,7 +245,7 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 | 1 | 命令行 flags | `--model <id>`、`--base-url <url>` |
 | 2 | 环境变量 | `DEEPDIVE_API_BASE`、`DEEPDIVE_API_KEY`、`DEEPDIVE_MODEL`、`DEEPDIVE_HOTKEY` |
 | 3 | DSH allowance | `$DSH_HOME`（或 `%USERPROFILE%\.dsh`）下的 `credentials.yaml` 里 `OPENCODE_GO_API_KEY: <value>`（去引号）；`profiles\*\cordis.patch.yml` 里 provider 块 `opencode-go:` 的 `baseURL:`（例如 `https://opencode.ai/inference/go/openai/v1`）与可选的 `x-opencode-session:` 头 |
-| 4 | 默认值 | model `deepseek-v4.1-flash`、hotkey `ctrl+space` |
+| 4 | 默认值 | model `deepseek-v4.1-flash`、hotkey `ctrl+alt+space`（主热键；Ctrl+Space 空闲时叠加注册） |
 
 `DeepDiveOverlay.exe --print-config <file>` 把解析结果写成 JSON 并退出 0（**不开窗、不调模型、不打网络**），
 **API key 只打码输出**（`oc_sk_…(51 chars)` 这种形式，绝不写原始 key）。
@@ -204,36 +255,41 @@ actions 里每个动作是一个对象，坐标一律是这张截图里的像素
 **包装命令**（`bin/deepdive.mjs`，缺 exe 或 exe 比 `.cs` 旧时先调 `overlay/build.mjs` 的 `buildOverlay()` 编一次）：
 
 ```
-deepdive overlay [--model M] [--hotkey ctrl+space] [--max-width N] [--check]
+deepdive overlay [--model M] [--hotkey ctrl+alt+space] [--max-width N] [--check]
 ```
 
 | flag | 作用 |
 | --- | --- |
 | `--model M` | 传给 exe 的 `--model` |
-| `--hotkey K` | 传给 exe 的 `--hotkey`（打印 `按 <热键> 唤出`，默认 `Ctrl+Space`） |
+| `--hotkey K` | 传给 exe 的 `--hotkey`（打印 `按 <热键> 唤出`；不给时 exe 的主热键是 `Ctrl+Alt+Space`） |
 | `--max-width N` | 传给 exe 的 `--max-width`（16–8192） |
 | `--check` | 跑 `DeepDiveOverlay.exe --print-config <临时文件>`，把 JSON 打到 stdout，删临时文件，退出 0 |
-| （无 `--check`） | 以 `detached` + `stdio:"ignore"` + `unref()` 起 exe，打印 `DeepDive Overlay 已启动 — 按 Ctrl+Space 唤出` 后立刻返回 |
+| （无 `--check`） | 以 `detached` + `stdio:"ignore"` + `unref()` 起 exe，打印 `DeepDive Overlay 已启动` 后立刻返回 |
 | `overlay --help` | overlay 自己的帮助页 |
 
 **exe 自己的 flags**：
 
 ```
-DeepDiveOverlay.exe [--model <id>] [--hotkey ctrl+space] [--max-width 1280] [--base-url <url>]
-                    [--print-config <file>] [--uia-dump <file>] [--smoke] [--version]
+DeepDiveOverlay.exe [--model <id>] [--hotkey ctrl+alt+space] [--max-width 1280] [--base-url <url>]
+                    [--print-config <file>] [--uia-dump <file>] [--act <file.json>]
+                    [--smoke] [--version]
 ```
 
 | flag | 作用 |
 | --- | --- |
-| `--print-config <file>` | 写配置 JSON 后退出 0；不开窗。0.4.0 起 JSON 里还有 `action_speed` 与 `instructions_path` |
-| `--uia-dump <file>` | **调试**：把当前前台窗口的 UI 摘要写成 JSON `{"window":"…","lines":[…]}` 到 `<file>` 后退出 0。走的是**同一套 digest 代码**，**不截屏、不调模型** |
+| `--print-config <file>` | 写配置 JSON 后退出 0；不开窗。含 `version`、`model`、`base_url`、`hotkey`、`max_width`、`action_speed`、`instructions_path` 等字段，`api_key` 只打码 |
+| `--uia-dump <file>` | **调试**：把当前前台窗口的 UI 摘要写成 JSON `{"window":…,"lines":[…],"digest":…}` 到 `<file>` 后退出 0。走的是**同一套 digest 代码**，**不截屏、不调模型** |
+| `--act <file.json>` | **调试 / 验收**：读一个动作数组（`[{...}, ...]`，屏幕像素，恒等映射到整个虚拟屏幕），用**同一套 `ExecuteAction`** 逐条执行，每条打印 `ok: <结果>` / `fail: <错误>`，跑完退出 0；**不调模型、不开窗**。参数也可以直接写 JSON 数组文本；`DEEPDIVE_TEST_CURSOR=1` 时游标伴随窗照常显示 |
 | `--smoke` | 打开真窗口 ~1.5 s 后自动关闭，退出 0（用于冒烟测试） |
-| `--version` | 打印版本后退出 0（0.4.0） |
+| `--version` | 打印版本后退出 0（0.5.0） |
 | `--base-url <url>` | 覆盖 `DEEPDIVE_API_BASE` / DSH 的 `baseURL` |
 
 ```powershell
 # 只导控件树，不发一次模型请求（记事本开着的时候）
 .\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
+
+# 不开窗、不调模型：用同一套动作路径跑一个动作数组，逐条看 ok / fail 与 [uia|post|real]
+.\overlay\bin\DeepDiveOverlay.exe --act actions.json
 ```
 
 exe 是 `winexe`，控制台输出先 `AttachConsole(-1)` 再写 `Console.Out`：从终端启动时那几行会出现在父终端里。
@@ -250,7 +306,7 @@ exe 是 `winexe`，控制台输出先 `AttachConsole(-1)` 再写 `Console.Out`�
 - **HTTP 不中途取消**：`停止` 在请求返回后立即生效，最多多等一趟（超时 120 s）。
 - **步数与时限**：40 步硬上限；每步截图 + 一次 chat completion。
 - **不录屏、不回放**：overlay 只做「看一眼 + 动手」，不写 GIF/MP4，也没有时间线回放。
-- **窗口尺寸写死**：约 560×74，不提供主题 / 皮肤 / 位置设置。
+- **主题固定**：DeepSeek 蓝 `#4D6BFA`，不提供主题 / 皮肤切换；面板可拖动（位置记忆）并用 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 0.7–1.6 缩放（缩放记忆）。
 - **UIA 只读前台窗口**：摘要出自 `GetForegroundWindow` 的 `ControlView` 子树，最多 400 个 descendant、40 行 / 1600 字符；截断了就看不全（`--uia-dump` 走的是同一套摘要，也不会更长）。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
 - **UIA 可能慢或抛异常**：摘要整段 try/catch，读不到就是一行 `[UI] (不可用: …)`，不会拖死循环、也不会中断这一轮。
-- **自己的光标是画出来的**：它只是屏幕上的一支指针提示，不是系统指针；真正的点击仍由 `SendInput` 移动系统光标，结束时按 §4 还原你的光标位置。
+- **小指针不是系统光标**：它只是 overlay 自己的游标伴随窗。动作优先走 UIA 与窗口消息；UIA 模式只覆盖左键单击，右键 / 多击 / 控件与窗口消息都不接受时才短暂借用真实指针（`real`，用完立刻还原）。屏蔽 `PostMessage` 的程序会落到这一级。

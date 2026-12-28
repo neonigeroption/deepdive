@@ -30,39 +30,53 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 
 | You | It |
 | --- | --- |
-| Press **Ctrl+Space** | A bar (~560×74, top-most, borderless, no taskbar entry) appears at the top centre of the screen with the text box focused |
-| Type (or press 🎙 and speak), hit Enter | It **starts looking and acting right away**: screenshot → model answers with JSON → `SendInput` moves mouse/keyboard → screenshot again, until `done:true` |
-| While it works | A **blue arrow of its own** (a separate small window that cannot be clicked and never takes focus) glides to the target before each action; your own cursor position is remembered at task start and put back afterwards if you did not move it |
+| Press **Ctrl+Alt+Space** (the primary chord; Microsoft Pinyin owns plain Ctrl+Space) | A command bar appears at the top centre of the screen (560×56 capsule + 40-high status pill, top-most, borderless, no taskbar entry) with the text box focused; press again to hide. Ctrl+Space is registered too when it is free |
+| Type (or press 🎙 and speak), hit Enter | It **starts looking and acting right away**: screenshot → model answers with JSON → it executes the action list → screenshot again, until `done:true` |
+| While it works | A **Skydive-look pointer of its own**: a 210×64 per-pixel transparent window with a tail-less `#4D6BFA` blue pointer, white edge and glow, plus a rounded `DeepDive` name tag; it appears when a task starts, glides to each action point in 0.28 s ease-in-out, and hides 3.5 s after the last action / 1.8 s after the run ends. **Normal clicks no longer move your physical mouse** |
+| How it clicks | UIA patterns first (`Invoke` / `Toggle` / `SelectionItem` / `Expand`, `SetFocus` for Edit / Document) → `PostMessage` mouse messages → only then a brief real-pointer borrow (`SetCursorPos` + `SendInput`) that is restored at once; the result carries `[uia\|post\|real]`. `move` only moves the overlay's own pointer; `scroll` / `drag` try `PostMessage` first |
 | Acting on controls | Each step it also gets a **control-tree digest** of the foreground window (≤40 lines), so it can click a button by name, fill a text box, bring a window to the front, launch a program or paste a block of text |
 | Type another line while it works | That line is queued as a **mid-flight instruction** and injected into the next model step (`用户补充: …`) — no need to wait for it to stop |
-| Press **Esc Esc** / **Ctrl+Alt+Q** / the **停止** button | The current task stops at once; `Ctrl+Alt+Q` is the global panic key (polled every 50 ms) |
-| Move your own mouse | It **pauses** — the status line says `已暂停（检测到你动了鼠标）` — and resumes once your hand has been still for 700 ms |
+| Press **Esc** / **Ctrl+Alt+Q** / the **停止** button | Esc stops a running task, or hides the idle bar; `Ctrl+Alt+Q` is the global panic key (polled every 50 ms); the stop button does the same |
+| Move your own mouse | It **pauses** — the status line says `已暂停（检测到你动了鼠标）` — and resumes once your hand has been still for 700 ms (the test is whether you are moving it, not where it sits) |
+| Zoom / move the bar | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom the whole panel 0.7–1.6; drag the background to move it. Position and scale persist in `%USERPROFILE%\.deepdive\overlay-pos.txt` / `overlay-scale.txt` |
 | It finishes | Status line: `完成: <its one-line summary>` |
+
+![DeepDive's own pointer: a tail-less blue pointer with a DeepDive name tag](assets/cursor.png)
 
 ```powershell
 node bin/deepdive.mjs overlay                                   # start (builds once if the exe is missing or stale, ~1 s)
 node bin/deepdive.mjs overlay --check                           # print the resolved config JSON (API key masked), no window
-node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; also --hotkey ctrl+space, --max-width N
+node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; also --hotkey ctrl+alt+space, --max-width N
 ```
 
-**New in overlay 0.4.0**:
+**New in overlay 0.5.0**:
 
-- **Its own pointer** — a borderless ~32×32 top-most window (`WS_EX_NOACTIVATE`, never takes focus) drawing a `#4C8DFF` arrow: shown when a task starts, glides (~120 ms) to each action's target with its tip at `(x-2, y-2)`, hidden on `done` / stop / error. Real clicks still go through `SendInput`.
+- **Skydive-look cursor companion** — a 210×64 DIP, `UpdateLayeredWindow` per-pixel transparent, click-through top-most window (`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`): custom tail-less blue pointer (DeepSeek tint `#4D6BFA`, white edge at 0.62 α, black shadow + tint glow + two soft aura ellipses) and a rounded `DeepDive` name tag; the tip sits at window `(9,9)` and aligns to the target point, gliding in 0.28 s ease-in-out; it hides 3.5 s after the last action and 1.8 s after the run ends.
+- **Truly independent pointer** — `VirtualClick` has three tiers: UIA `FromPoint` patterns `Invoke` / `Toggle` / `SelectionItem` / `Expand` (Edit / Document use `SetFocus`) → `PostMessage` mouse messages (`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`, double click uses `DBLCLK`) → a brief `SetCursorPos` + `SendInput` borrow that is restored immediately. `move` no longer touches the system cursor; `scroll` / `drag` try `PostMessage` first; the pause rule is “the user is moving the mouse → wait 700 ms of stillness”.
+- **Skydive-style command bar** — 560×56 capsule (radius 28, `#272727` dark glass), caption `新任务` / `给正在跑的任务补充`, placeholder `Tell DeepDive what to do`, 17pt input, 38 round mic button, 38 white round stop button with a black rounded square, and a 40-high status pill below; top-centre 24 DIP below the work-area top, draggable with remembered position, zoomed 0.7–1.6 by `Ctrl+=` / `Ctrl+-` / `Ctrl+0` and remembered.
+- **Hotkeys** — **Ctrl+Alt+Space** is primary (Microsoft Pinyin owns Ctrl+Space); Ctrl+Space is also registered when free; `--hotkey` overrides; `Ctrl+N` clears the input; `Esc` stops a task / hides the idle bar.
+- **Robustness** — action failures come back as `动作 X 失败: …` without aborting, and three consecutive failing steps stop the run; a `focus_window` miss lists the visible window titles; `--act <file.json>` runs an action array through the same execution path (no model, no window, prints `ok:` / `fail:` per action).
+
+**Since 0.4.0**:
+
 - **UI Automation** — every step also carries a digest of the foreground window's control tree (control type / name / screen bounds, ≤40 lines, ≤1600 chars), plus five action types: `click_text` (find a control by name/role, then click), `set_text` (`ValuePattern`, falling back to Ctrl+A + typing), `focus_window` (restore + foreground), `launch` (`Process.Start`, falling back to Win+R), `paste` (STA-thread clipboard + Ctrl+V).
 - **Action speed** — `DEEPDIVE_ACTION_SPEED=deliberate|balanced|fast` (default `balanced`): 180 / 80 / 25 ms between actions, click down→up 40 / 15 / 5 ms.
 - **Custom instructions** — `%USERPROFILE%\.deepdive\instructions.md` (UTF-8, ≤2000 chars), **re-read at each task start** and appended to the system prompt.
-- **Debugging** — `--uia-dump <file>` writes the foreground window's UI digest as JSON (`{"window":…,"lines":[…]}`) without a screenshot or a model call; `--print-config` now also reports `action_speed` and `instructions_path`.
+- **Debugging** — `--uia-dump <file>` writes the foreground window's UI digest as JSON (`{"window":…,"lines":[…]}`) without a screenshot or a model call; `--print-config` also reports `action_speed` and `instructions_path`.
 
 ```powershell
 # dump the control tree only — no screenshot, no model call
 .\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
+
+# no window, no model: run an action array (screen pixels) through the same execution path
+.\overlay\bin\DeepDiveOverlay.exe --act actions.json
 ```
 
 **This is the default front end.** It works the way Skydive does: press the hotkey, talk and it starts working, add a line mid-flight, stop at any moment, pause the moment you touch the mouse.
 **The DSH tools (`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`) are the programming interface for agents; the overlay is the path for people.**
 Both read the same DSH credentials (`opencode-go` baseURL + API key): the overlay posts straight to `POST {baseURL}/chat/completions` and does not go through a DSH session.
 
-Window, hotkeys, the loop protocol (the JSON the model returns), **its own pointer and UI Automation (0.4.0)**, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
+Window, hotkeys, the loop protocol (the JSON the model returns), **the cursor companion and independent pointer (0.5.0)**, command-bar metrics, UI Automation, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
 The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
 
 ## Quick start
@@ -71,7 +85,7 @@ The overlay code is original to this repository as well — no Skydive code (see
 node host/build.mjs                          # build the native host (first run also builds it, ~1 s)
 node bin/deepdive.mjs doctor                 # platform, csc, host startup, capture/coords/arm path
 node bin/deepdive.mjs install --profile desktop
-node bin/deepdive.mjs overlay                # the desktop bar (Skydive feel): press Ctrl+Space, speak or type
+node bin/deepdive.mjs overlay                # the desktop bar (Skydive feel): press Ctrl+Alt+Space, speak or type
 # restart DSH, then say: "look at my screen"
 ```
 
@@ -150,6 +164,8 @@ Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (sta
 - **No recording or playback**: no GIF/MP4, no replay.
 - **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
 - **UIA reads the foreground window only**: the digest is capped at 40 lines / 1600 chars and 400 descendants, then truncated (`…（已截断）`); if UIA fails the whole section is one `[UI] (不可用: …)` line. Canvas, custom-drawn and game UIs have no named controls — pixel coordinates remain the fallback.
+- **The independent pointer has three tiers**: UIA patterns cover a plain left click only; right/multi-click or pattern-less controls fall to `PostMessage`, and when window messages are not accepted it briefly borrows the real pointer and restores it at once.
+- **Fixed command-bar theme**: DeepSeek tint `#4D6BFA`, no theme/skin switch; zoom 0.7–1.6 and a draggable, remembered position.
 - **Zero third-party npm packages**, and no assemblies beyond those Windows ships.
 - **Images are downscaled** to `max_width` (1280 default); read coordinates on the image, act through `scale`.
 
