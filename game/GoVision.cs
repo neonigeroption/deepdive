@@ -55,7 +55,38 @@ namespace DeepDive.Play
             return dst;
         }
 
-        public string Complete(string system, string message, Bitmap picture,CancellationToken ct)
+        internal static string ReadStream(TextReader reader,Action<string> report,CancellationToken ct)
+        {
+            var serializer=new JavaScriptSerializer{MaxJsonLength=131072,RecursionLimit=16};
+            var text=new StringBuilder();
+            string line;
+            var time=System.Diagnostics.Stopwatch.StartNew();
+            while((line=reader.ReadLine())!=null){
+                ct.ThrowIfCancellationRequested();
+                if(!line.StartsWith("data:",StringComparison.Ordinal))continue;
+                var json=line.Substring(5).Trim();
+                if(json=="[DONE]")break;
+                if(json.Length==0)continue;
+                var part=serializer.DeserializeObject(json) as Dictionary<string,object>;
+                object val;
+                if(part==null || !part.TryGetValue("choices",out val))continue;
+                var choices=val as object[];
+                if(choices==null || choices.Length==0)continue;
+                var choice=choices[0] as Dictionary<string,object>;
+                if(choice==null || !choice.TryGetValue("delta",out val))continue;
+                var delta=val as Dictionary<string,object>;
+                if(delta==null || !delta.TryGetValue("content",out val) || !(val is string))continue;
+                var chunk=(string)val;if(chunk.Length==0)continue;
+                bool first=text.Length==0;
+                text.Append(chunk);
+                if(text.Length>8000)throw new FormatException("回答过长。");
+                if(first || time.ElapsedMilliseconds>=60){report(text.ToString());time.Restart();}
+            }
+            ct.ThrowIfCancellationRequested();
+            if(text.Length==0)throw new InvalidOperationException("DeepSeek 没有返回正文。");
+            return text.ToString().Trim();
+        }
+        public string Complete(string system, string message, Bitmap picture,CancellationToken ct,Action<string> live=null)
         {
             ct.ThrowIfCancellationRequested();
             string key=FindKey();
@@ -72,12 +103,12 @@ namespace DeepDive.Play
                 }
             }
             var payload=new {
-                model=Model,stream=false,max_tokens=520,reasoning_effort="off",
+                model=Model,stream=live!=null,max_tokens=live==null?260:520,reasoning_effort="off",
                 messages=new object[]{new {role="system",content=system},new {role="user",content=content}}
             };
             byte[] body=Encoding.UTF8.GetBytes(serializer.Serialize(payload));
             var req=(HttpWebRequest)WebRequest.Create(Endpoint);
-            req.Method="POST";req.ContentType="application/json";req.Accept="application/json";
+            req.Method="POST";req.ContentType="application/json";req.Accept=live==null?"application/json":"text/event-stream";
             req.UserAgent="DeepDive-Game/1.0";req.AllowAutoRedirect=false;
             req.Proxy=null;
             string proxy=Environment.GetEnvironmentVariable("DEEPDIVE_PROXY");
@@ -95,6 +126,8 @@ namespace DeepDive.Play
                 {
                     ct.ThrowIfCancellationRequested();
                     if(resp.StatusCode!=HttpStatusCode.OK) throw new InvalidOperationException("OpenCode Go 没有返回回答。");
+                    if(live!=null && resp.ContentType.StartsWith("text/event-stream",StringComparison.OrdinalIgnoreCase))
+                        return ReadStream(reader,live,ct);
                     char[] buf=new char[131072];
                     int n=reader.ReadBlock(buf,0,buf.Length);
                     if(n==0 || n==buf.Length) throw new InvalidOperationException("DeepSeek 返回长度异常。");

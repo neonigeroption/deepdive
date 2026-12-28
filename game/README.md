@@ -1,24 +1,36 @@
-# DeepDive 游戏搭档
+# DeepDive 0.8.0 游戏搭档
 
-本机 Windows 版，适配《酒鬼女神的酒诡》v1.0.0。单独启动 DeepDive.Game.exe，无需打开原版 Skydive 或 DeepDiveOverlay。
+Windows 10/11 x64。当前适配《酒鬼女神的酒诡》1.0.0，使用已经安装的游戏。安装包不含游戏、存档、屏幕截图或模型凭据。
 
-## 第一次玩
+## 使用
 
-1. 保持 U 盘连接。游戏没开时按「打开游戏」，会按 1600 × 900 窗口模式启动。游戏已开时自动连接。标题界面选「继续游戏」。
-2. 让聊天框在前、游戏在旁边，点「让 AI 玩」。蓝紫色 DeepDive 指针会移动和指出下一步，每次确认前重新看一帧。单次最多 24 次判断，避免无限消耗。点击游戏接手会暂停。
-3. 在底部打字回车即可对话。例如「先别用冷静卡」「你为什么想选这杯」。代玩中发言会打断旧决策，先回答再接着玩。只聊天不会启动代玩。发「暂停」或按面板中的 Esc 可以停下，也可以用 Ctrl + Alt + F9 全局暂停，注册冲突时看面板底部提示。
-4. 「指给我看」只标位置。「走一步」只判断一次。「自动选杯」可切到手动。游戏在动画、遮挡或连续没反应时可能暂停，画面稳定后点继续。
+1. 准备已配置 OpenCode Go 的 DeepSeek Harness。下载并运行 DeepDive.Game.exe，或运行 node bin/deepdive.mjs game。第一次点击「打开游戏」时选择游戏根目录的 PUKEY_GODDESS_SHOT_TRICK.exe。
+2. 游戏在左边，聊天框放右边。进入游戏后点击聊天面板，让游戏保持可见、非最小化并在后台。点「让 AI 玩」。AI 会自己移动蓝色光标、判断和操作。每段最多 24 次判断。也可以「走一步」或「指给我看」。
+3. 在输入框打字按回车。代玩中发送新消息会打断旧决策，回复后继续。只聊天时不会自动启动代玩。发送“暂停”、在面板按 Esc 或按全局 Ctrl+Alt+F9 可以停止。快捷键冲突时以面板提示为准。
+4. 点「悬浮条」或按 Ctrl+G 回桌面模式，会暂停代玩。在悬浮条按 Ctrl+G、输入 /game 或在托盘选择游戏搭档可以返回。退出整个应用请用托盘的「退出」。
 
-## 范围
+## 性能和边界
 
-这是游戏专用的虚拟指针，基于游戏窗口的输入消息，部分界面走方向和确认键。不会全局注入按键或直接设置系统光标。选杯时游戏自身有定位动作，程序根据本机实测坐标，短暂调整后台窗口位置并恢复，前面显示静帧。窗口可能轻微闪动。选杯时请暂时停住鼠标。游戏自身、不同场景或缩放仍可能使系统指针跳动。不能保证全程无干扰。其他游戏、版本、视口或分辨率未验证。
+捕获只针对已匹配的游戏窗口。一次任务复用一个 Windows Graphics Capture 会话，只在需要时把最新帧读回内存。Windows 可在捕获期间显示一圈边框，任务结束后消失。画面变化决定等待时间。已有选择的后续移动及特征明确的酒瓶选择界面可走本地判断，其他步骤交给模型。
 
-只在这款游戏窗口内工作。模型可能读错醉意、卡牌和可选目标，发出操作也不代表游戏一定响应。使用原游戏的自动存档。请不要同时让桌面悬浮条操作游戏。
+两个模式共用独立的分层指针。游戏内通过窗口消息发出单步操作，部分指向动作对应游戏的方向键和确认键。蓝色箭头是 AI 的目标提示。桌面悬浮条具有更广泛的桌面和键盘权限。底层 DSH host 的已授权操作仍可使用真实键鼠。
 
-复用本机 DSH 存储的 OpenCode Go 凭据，直接请求 deepseek-v4.1-flash。聊天和代玩会把本次问题、短期对话和游戏客户区截图发给服务商，不会上传整张桌面。无游戏时可纯文字对话。是否允许超额使用余额由你的 Go 订阅设置决定。
+UE 游戏可能自行移动系统鼠标。自动选杯仅适配 1600 × 900 窗口模式，会短暂移动后台游戏窗口使固定选杯位置对齐，期间显示静帧，再恢复位置。窗口可能闪动或改变层级。选杯期间鼠标移动、缩放变化或动画可能导致操作取消或误判。点「自动选杯」可切回手动选杯。游戏照常自动存档，模型可能认错数字、按钮和回合。请勿在其他程序同时控制游戏时使用。
 
-## 本机改动与构建
+## 数据和配置
 
-源文件保留在 deepdive-dsh 的 game 子目录。默认游戏目录是 U 盘中的 PUKEY_GODDESS_SHOT_TRICK v1.0.0，可通过 DEEPDIVE_GAME_DIR 指定同版本文件夹。用系统 .NET Framework 4.8 编译器及 Windows SDK 的 Windows.winmd，执行 build.ps1 生成 bin 下的可执行文件。
+游戏模式将问题、少量近期对话和游戏客户区截图发给 OpenCode Go 的 deepseek-v4.1-flash。桌面模式可读取桌面屏幕和控件。请先关闭敏感内容。余额开关及额度遵循你的 Go 订阅设置。
 
-本机之前没有 UINavSettings.ini，测试新增了 %LOCALAPPDATA%\PUKEY_GODDESS_SHOT_TRICK\Saved\Config\Windows\UINavSettings.ini，内容是 [/Script/UINavigation.UINavSettings] 和 MoveMouseToButtonPosition=None。退出游戏后移除这份文件即可恢复默认菜单导航。程序启动游戏时如文件缺失会重新创建，已有其他配置会保留并停止代玩。没有修改游戏可执行文件、DSH 现有插件或 Skydive。
+程序读取 DSH 凭据目录中的 OPENCODE_GO_API_KEY。游戏位置保存在 %LOCALAPPDATA%\DeepDive\game-directory.txt，也可设置 DEEPDIVE_GAME_DIR。程序启动游戏时若没有 %LOCALAPPDATA%\PUKEY_GODDESS_SHOT_TRICK\Saved\Config\Windows\UINavSettings.ini，会创建该文件，将 [/Script/UINavigation.UINavSettings] 的 MoveMouseToButtonPosition 设为 None。原文件有其他配置时不会覆盖。若要撤回，退出游戏并移除由此程序生成的这一个文件。未改游戏二进制。
+
+## 从源码构建
+
+在仓库根目录使用 PowerShell。要求 .NET Framework 4.8、Windows 10/11 SDK，编译过程同时使用 overlay/DeepDiveOverlay.cs 和 game 下的源文件。
+
+~~~powershell
+.\game\build.ps1
+.\game\build.ps1 -Test
+.\game\build.ps1 -Benchmark
+~~~
+
+-Test 不访问网络、不操作游戏。-Benchmark 另开自绘的 1600 × 900 测试窗，只捕获该窗口并报告初始化与连续取图耗时。测试不包含模型延迟。

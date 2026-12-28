@@ -11,12 +11,12 @@
 ## 1. 编译
 
 ```
-cd E:\文档\deepseek-harness\default-workspace\deepdive-dsh
+cd .
 node host/build.mjs --force
 ```
 
 ```
-built E:\文档\deepseek-harness\default-workspace\deepdive-dsh\host\bin\DeepDiveHost.exe (27 KB)
+built .\host\bin\DeepDiveHost.exe (27 KB)
 ```
 
 | 项 | 值 |
@@ -29,7 +29,7 @@ built E:\文档\deepseek-harness\default-workspace\deepdive-dsh\host\bin\DeepDiv
 
 ## 2. 命令对照表
 
-脚本：`%TEMP%` 下的 `deepdive-verify2.mjs`（本机放在 `E:\文档\deepseek-harness\default-workspace\_tmp\`，**不在 repo 内**），
+脚本：`%TEMP%` 下的 `deepdive-verify2.mjs`（本机放在 `%TEMP%\`，**不在 repo 内**），
 逐条发 NDJSON，成功判据写在「期望」列。
 
 | # | 命令 / 参数 | 期望 | 实测 | 结论 |

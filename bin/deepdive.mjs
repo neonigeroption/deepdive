@@ -4,7 +4,7 @@
 //
 // Every command prints a compact human digest first, then the raw host payload.
 // Exit codes: 0 ok, 1 runtime failure, 2 usage error.
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -22,16 +22,16 @@ const USAGE = `DeepDive — 让 agent 看见屏幕、动的了鼠标键盘（Dee
 用法:
   deepdive <command> [options]
 
-人用的入口是 overlay（Skydive 手感）：Ctrl+Space 唤出屏幕顶部的小条，说完它就动手。
+人用的入口是 overlay（Skydive 手感）：Ctrl+Alt+Space 唤出屏幕顶部的小条，说完它就动手。
 其余命令是给 agent / 脚本用的编程接口（look/act/wait/arm）。
 
 命令:
-  overlay [options]                 悬浮条（Skydive 手感）: Ctrl+Space 唤出，打字/说话即开工
+  overlay [options]                 悬浮条（Skydive 手感）: Ctrl+Alt+Space 唤出，打字/说话即开工
       --model ID                    模型（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
       --hotkey KEY                  唤出热键（默认 ctrl+space）
       --max-width N                 截图最大宽度（默认 1280）
       --check                       只打印解析后的配置 JSON（API key 打码），不开窗、不调模型
-  game                              游戏搭档（DeepDive.Game，6.3astra 版融合）: 《酒鬼女神的酒诡》专用，窗口内虚拟指针
+  game                              游戏搭档（DeepDive.Game，统一版）: 《酒鬼女神的酒诡》专用，窗口内虚拟指针
   doctor                            自检: node 版本、host exe 构建与 hello、屏幕、armed、热键
   look [options]                    截屏并打印摘要（--out 时把 JPEG 落盘）
       --max-width N                 图像最大宽度（像素，默认 1280）
@@ -695,7 +695,10 @@ async function cmdOverlay(argv) {
   if (opts.voice) exeArgs.push("--voice");
 
   // Missing or stale exe: buildOverlay() compiles it (and skips when the exe is fresh).
-  const exe = await resolveOverlayExe();
+  const fused = resolve(ROOT, "game", "bin", "DeepDive.Game.exe");
+  const useFusion = !opts.check && existsSync(fused);
+  const exe = useFusion ? fused : await resolveOverlayExe();
+  if (useFusion && !exeArgs.length) exeArgs.push("--overlay");
 
   if (opts.check) {
     const temp = join(tmpdir(), `deepdive-overlay-config-${process.pid}-${Date.now()}.json`);
@@ -740,13 +743,13 @@ async function cmdGame(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(
       [
-        "deepdive game — DeepDive 游戏搭档（6.3astra 版融合）",
+        "deepdive game — DeepDive 游戏搭档（统一版）",
         "",
         "用法:",
         "  deepdive game",
         "",
         "启动 game/bin/DeepDive.Game.exe：《酒鬼女神的酒诡》专用搭子 —— 窗口内虚拟指针、",
-        "窗口消息输入（不动系统光标）、选杯静帧；它和我们这套 Skydive 手感 overlay 共用",
+        "与桌面悬浮条共用独立指针和同一进程，Ctrl+G 切换模式。使用",
         "同一份 DSH opencode-go 凭据（deepseek-v4.1-flash）。",
         "没有 exe 时先跑 game/build.ps1 编译。",
       ].join("\n"),
@@ -754,10 +757,14 @@ async function cmdGame(argv) {
     return EXIT_OK;
   }
   const exe = resolve(ROOT, "game", "bin", "DeepDive.Game.exe");
+  if (argv.length) throw new UsageError("game 不接受位置参数。");
+  if (process.platform !== "win32") throw new Error("游戏搭档需要 Windows。");
   if (!existsSync(exe)) {
-    throw new Error(`找不到 ${exe} —— 先跑 pwsh game/build.ps1 编译一次`);
+    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File", resolve(ROOT, "game", "build.ps1")],
+      { stdio: "pipe", windowsHide: true, timeout: 60000 });
   }
-  const child = spawn(exe, [], { detached: true, stdio: "ignore" });
+  const child = spawn(exe, ["--game"], { detached: true, stdio: "ignore" });
+  await new Promise((done, fail) => { child.once("spawn", done); child.once("error", fail); });
   child.unref();
   console.log("DeepDive 游戏搭档已启动（DeepDive.Game.exe）");
   return EXIT_OK;

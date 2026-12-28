@@ -1,5 +1,9 @@
 # DeepDive · DeepSeek 版 Skydive
 
+**0.8.0 统一版** · [下载 Windows x64 程序](https://github.com/neonigeroption/deepdive/raw/v0.8.0/game/bin/DeepDive.Game.exe) · [使用说明](game/README.md)
+
+双击进入游戏搭档。Ctrl+G 在游戏和桌面悬浮条之间切换。聊天支持流式回复。代玩期间复用一个窗口捕获会话，并根据画面变化调整等待时间。桌面悬浮条会发送当前屏幕，游戏模式只发送匹配的游戏画面。使用前请确认 DSH 的 OpenCode Go 凭据和额度。
+
 给 DeepSeek Harness (DSH) 的 agent 装上**看见屏幕 + 自己的鼠标键盘**：实时看屏、边说边动、随时能停。
 
 [English](README.en.md) · [架构](docs/architecture.md) · [Skydive 功能对照](docs/skydive-parity.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
@@ -45,8 +49,8 @@ DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代�
 | --- | --- |
 | 按 **Ctrl+Alt+Space**（主热键；微软拼音占着 Ctrl+Space 时用它） | 屏幕顶部中央弹出命令条（560×56 胶囊 + 40 高状态药丸，置顶、无边框、不进任务栏），输入框已聚焦；再按收起。Ctrl+Space 没被占用时也一并注册 |
 | 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → 按动作清单动手 → 再截一张，循环到 `done:true` |
-| 它干活的时候 | 屏幕上多一支 **Skydive 样式的它自己的鼠标**：210×64 逐像素透明小窗，无尾 `#4D6BFA` 蓝指针 + 白色描边 + 光晕，旁边一枚 `DeepDive` 名牌胶囊；任务开始出现，每个动作点用 0.28 s ease-in-out 滑过去，最后一次动作 3.5 s 后 / 任务结束 1.8 s 后隐去。**普通点击不再移动你的物理鼠标** |
-| 它怎么点 | 优先 UIA 模式（`Invoke` / `Toggle` / `SelectionItem` / `Expand`，文本框 `SetFocus`）→ 其次 `PostMessage` 鼠标消息 → 都不行才短暂借用真实指针（`SetCursorPos` + `SendInput`）并立刻还原；结果串带 `[uia\|post\|real]`。`move` 只动 overlay 自己的指针，`scroll` / `drag` 也先走 `PostMessage` |
+| 它干活的时候 | 屏幕上多一支 **Skydive 样式的它自己的鼠标**：210×64 逐像素透明小窗，无尾 `#4D6BFA` 蓝指针 + 白色描边 + 光晕，旁边一枚 `DeepDive` 名牌胶囊；任务开始出现，每个动作点用 0.145 s ease-in-out 滑过去，最后一次动作 3.5 s 后 / 任务结束 1.8 s 后隐去。**普通点击不再移动你的物理鼠标** |
+| 它怎么点 | 优先使用 UI Automation，随后尝试窗口消息。不支持时报告失败，不借用系统鼠标。 |
 | 它按控件办事 | 每步除了截图还收到前台窗口的**控件树摘要**（≤40 行）：于是能按名字点按钮、往输入框填值、把窗口拉到前台、开程序、贴一段文本 |
 | 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
 | 按 **Esc** | 一次一层：**聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。全局急停是 **Ctrl+Alt+Q** / **Ctrl+Alt+Esc**（两条并列的别名，停聆听也停任务）；**停止**钮同理 |
@@ -72,7 +76,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 
 **overlay 0.5.0 新增**：
 
-- **Skydive 样式游标伴随窗** —— 210×64 DIP、`UpdateLayeredWindow` 逐像素透明的置顶点击穿透窗（`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`）：自定义无尾蓝色指针（DeepSeek 色 `#4D6BFA`，白边 0.62 α、黑色阴影 + 主题色 glow + 两团柔光）、`DeepDive` 圆角名牌；尖端在窗口 `(9,9)`，按 `(9,9)` 对齐目标点，0.28 s ease-in-out 滑行；最后一次动作 3.5 s、任务结束 1.8 s 后隐藏。
+- **Skydive 样式游标伴随窗** —— 210×64 DIP、`UpdateLayeredWindow` 逐像素透明的置顶点击穿透窗（`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`）：自定义无尾蓝色指针（DeepSeek 色 `#4D6BFA`，白边 0.62 α、黑色阴影 + 主题色 glow + 两团柔光）、`DeepDive` 圆角名牌；尖端在窗口 `(9,9)`，按 `(9,9)` 对齐目标点，0.145 s ease-in-out 滑行；最后一次动作 3.5 s、任务结束 1.8 s 后隐藏。
 - **真正独立的指针** —— `VirtualClick` 三级：UI Automation `FromPoint` 的 `Invoke` / `Toggle` / `SelectionItem` / `Expand`（Edit / Document 走 `SetFocus`）→ `PostMessage` 鼠标消息（`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`，双击用 `DBLCLK`）→ 最后才短暂 `SetCursorPos` + `SendInput` 并立刻还原。`move` 不再碰系统光标；`scroll` / `drag` 先试 `PostMessage`；暂停判据是「用户在动鼠标 → 等 700 ms 静止」。
 - **Skydive 同款命令条** —— 560×56 胶囊（圆角 28、`#272727` 深玻璃），caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 圆麦克风钮、38 白圆停止钮（中心黑色圆角方块），下方 40 高状态药丸；顶部居中、距工作区顶 24 DIP、可拖动记忆位置，`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放 0.7–1.6 并记忆。
 - **热键** —— 主热键 **Ctrl+Alt+Space**（微软拼音占用 Ctrl+Space），Ctrl+Space 空闲时同时注册；`--hotkey` 覆盖；`Ctrl+N` 清空输入；`Esc` 停任务 / 收起空闲条。
@@ -100,23 +104,10 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、**语音聆听态 / 输出卡与转录 / Esc 层级 / 信息动作（0.6.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
 overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
 
-## 游戏搭档（DeepDive.Game · 6.3astra 版融合）
+## 游戏搭档
 
-除了通用桌面 overlay，本仓库还并入了 **6.3astra（GPT-6.3 Astra / Codex）那版做的《酒鬼女神的酒诡》专用搭子**，在同一套 DSH 凭据下融合两侧优点：
+桌面悬浮条和游戏搭档共用单个应用、指针和速度设置。游戏搭档支持《酒鬼女神的酒诡》1.0.0，按 Ctrl+G 切换。游戏通过定向窗口消息操作，自动选杯需要 1600 × 900 的窗口和短暂的后台位置调整。游戏可能自行移动系统鼠标。详见 [操作、配置和限制](game/README.md)。
 
-| 来自 6.3astra 版 | 来自 DeepSeek 版（overlay） | 融合后 |
-| --- | --- | --- |
-| 窗口内虚拟指针（`AimMarker`，245 ms 行程，蓝紫渐变指针 + 气泡） | Skydive 风格 cursor companion（210×64 分层窗、0.28 s ease） | 指针只在目标窗口里，**不动系统光标** |
-| `GameWindow`：窗口消息发键/点击、前后台重绑 | `VirtualClick`（UIA → PostMessage → 真实输入兜底） | 桌面与游戏都走「不抢鼠标」优先路径 |
-| 选杯静帧 `CupInput`（`Still` 冻结画面 + 窗口短暂对位再还原） | 语音聆听态 / 输出卡+转录 / Esc 层级 | 游戏里也能开口下单、看转录 |
-| `Fingerprint`（90×50 降采样稳定性判据） | 流式 DeepSeek（`reasoning_effort=off`） | 画面在动就不出手，等动画稳定 |
-
-```powershell
-node bin/deepdive.mjs game
-```
-
-`game/` 是 6.3astra 版源码（`*.cs` + `build.ps1`，exe 在 `game/bin/`），复用 DSH 的 opencode-go 凭据请求 `deepseek-v4.1-flash`。
-细节见 [game/README.md](game/README.md)（含它自己那套本机改动说明）。
 
 ## 快速开始
 
@@ -262,7 +253,7 @@ docs/                       架构、overlay 与 Skydive 功能对照
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
 - **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；0.6.0 起有聆听态 UI（`I'm all ears…` + 6 根音量柱 + 底边辉光），识别片段 ≥2 字稳定 1.2 s 会自动开工，`--voice` 启动即进聆听态。DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
 - **UIA 只看前台窗口**：控件树摘要封顶 40 行 / 1600 字符、最多遍历 400 个 descendant，超了截断（`…（已截断）`）；UIA 读不到就只留一行 `[UI] (不可用: …)`。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
-- **独立指针的三级路径**：UIA 模式只覆盖普通的左键单击，右键 / 多击 / 控件不支持时落到 `PostMessage`，窗口消息也不接受时才短暂借用真实指针并立刻还原。
+- 桌面悬浮条通过 UI Automation 和窗口消息操作。无法接收此类操作的程序可能没有响应。
 - **命令条主题固定**：DeepSeek 蓝 `#4D6BFA`，无主题 / 皮肤切换；缩放 0.7–1.6、位置可拖动并记忆。
 - **零第三方依赖**：不引任何 npm 包，也不引任何非 Windows 自带的程序集。
 - **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。

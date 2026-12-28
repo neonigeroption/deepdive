@@ -13,8 +13,9 @@ namespace DeepDive.Play
     {
         public const string RootName = "PUKEY_GODDESS_SHOT_TRICK";
         public const string Shipping = RootName + "-Win64-Shipping";
-        const string DefaultFolder = @"U:\ugames\PUKEY_GODDESS_SHOT_TRICK v1.0.0";
-        internal static readonly string Installation = InstallationPath();
+        static readonly string ConfigPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"DeepDive","game-directory.txt");
+        internal static string Installation {get;private set;}
+        static GameWindow(){Installation=InstallationPath();}
         public readonly IntPtr Handle;
         public readonly int Id;
         public readonly long Birth;
@@ -23,11 +24,25 @@ namespace DeepDive.Play
         static string InstallationPath()
         {
             var configured = Environment.GetEnvironmentVariable("DEEPDIVE_GAME_DIR");
-            return Path.GetFullPath(string.IsNullOrWhiteSpace(configured) ? DefaultFolder : configured.Trim());
+            try{
+                if(string.IsNullOrWhiteSpace(configured) && File.Exists(ConfigPath))configured=File.ReadAllText(ConfigPath);
+                if(!string.IsNullOrWhiteSpace(configured) && Path.IsPathRooted(configured.Trim()))return Path.GetFullPath(configured.Trim());
+            }catch{}
+            return "";
+        }
+        internal static void Configure(string launcher)
+        {
+            string root=Path.GetDirectoryName(Path.GetFullPath(launcher));
+            if(!Path.GetFileName(launcher).Equals(RootName+".exe",StringComparison.OrdinalIgnoreCase) ||
+               !File.Exists(Path.Combine(root,RootName,"Binaries","Win64",Shipping+".exe")))
+                throw new InvalidOperationException("没找到匹配的游戏程序，请选择游戏根目录中的启动程序。");
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+            File.WriteAllText(ConfigPath,root);
+            Installation=root;
         }
         static string GameBinary { get { return Path.Combine(Installation, RootName, "Binaries", "Win64", Shipping+".exe"); } }
         internal static string Launcher { get { return Path.Combine(Installation, RootName+".exe"); } }
-        internal static bool Installed { get { return File.Exists(Launcher) && File.Exists(GameBinary); } }
+        internal static bool Installed { get { return Installation.Length>0 && File.Exists(Launcher) && File.Exists(GameBinary); } }
         internal static string NavigationPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),RootName,@"Saved\Config\Windows\UINavSettings.ini"); } }
         internal const string NavigationConfig="[/Script/UINavigation.UINavSettings]\r\nMoveMouseToButtonPosition=None\r\n";
         internal static bool SeparatePointer {get {
@@ -87,6 +102,7 @@ namespace DeepDive.Play
         public static GameWindow Find()
         {
             var found=new List<GameWindow>();
+            if(Installation.Length==0)return null;
             foreach (var p in Process.GetProcessesByName(Shipping))
             using (p)
             {
@@ -108,7 +124,7 @@ namespace DeepDive.Play
         }
         public static void Launch(int width, int height, int left, int top)
         {
-            if (!Installed) throw new FileNotFoundException("找不到这款游戏，请检查 U 盘或游戏文件夹。");
+            if (!Installed) throw new FileNotFoundException("找不到这款游戏，请检查游戏文件夹。");
             if (Process.GetProcessesByName(Shipping).Length>0 || Process.GetProcessesByName(RootName).Length>0)
                 throw new InvalidOperationException("游戏已经在运行或启动中，请稍后再连。");
             var psi = new ProcessStartInfo(Launcher);

@@ -412,7 +412,7 @@ namespace DeepDive
         public static string MaskKey(string key)
         {
             if (key == null || key.Length == 0) return "(none)";
-            string head = key.Length > 12 ? key.Substring(0, 6) : "";
+            string head = "";
             return head + "…(" + key.Length + " chars)";
         }
 
@@ -526,15 +526,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 用户用中文提问就用中文回答，用英文提问就用英文回答。";
 
         // ---- Win32 --------------------------------------------------------
-        private const uint INPUT_MOUSE = 0;
-        private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-        private const uint MOUSEEVENTF_LEFTUP = 0x0004;
-        private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-        private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
-        private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
-        private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
-        private const uint MOUSEEVENTF_WHEEL = 0x0800;
-        private const uint MOUSEEVENTF_HWHEEL = 0x1000;
         private const uint KEYEVENTF_KEYUP = 0x0002;
         private const uint KEYEVENTF_UNICODE = 0x0004;
 
@@ -575,8 +566,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern bool SetCursorPos(int X, int Y);
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool GetCursorPos(out Point p);
         [DllImport("user32.dll")]
@@ -689,7 +678,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private int _agentX;
         private int _agentY;
         private SpeechRecognitionEngine _recognizer;
-        private bool _voiceOn;
         // ---- SPEC5: listening state / output card / transcript -----------
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private System.Windows.Forms.Timer _animTimer;
@@ -825,7 +813,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // Record a system cursor position we ourselves just created (only the
-        // real fallback path ever touches the system pointer), so CheckPause
+        // pointer does not drive the system cursor), so CheckPause
         // does not mistake it for user motion.
         private void SyncSysCursor(int x, int y)
         {
@@ -1931,8 +1919,39 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             return string.Join("+", outParts.ToArray());
         }
 
+#if FUSION
+        private DeepDive.Play.Companion _player;
+#endif
+        internal void OpenGame()
+        {
+            if (_busy || _listening) { SetStatusTimed("先停止当前任务或语音，再切换到游戏。", 2600); return; }
+            try
+            {
+#if FUSION
+                if (_player == null || _player.IsDisposed)
+                    _player = new DeepDive.Play.Companion(ShowBar);
+                HideBar();
+                CursorCompanion.HideNow();
+                _player.Show();
+                _player.WindowState = FormWindowState.Normal;
+                _player.Activate();
+#else
+                string dir = AppDomain.CurrentDomain.BaseDirectory;
+                string exe = Path.Combine(dir, "DeepDive.Game.exe");
+                if (!File.Exists(exe)) exe = Path.GetFullPath(Path.Combine(dir, "..", "..", "game", "bin", "DeepDive.Game.exe"));
+                if (!File.Exists(exe)) throw new FileNotFoundException("请先编译 game/build.ps1");
+                Process.Start(new ProcessStartInfo(exe, "--game") { UseShellExecute=false });
+                HideBar();
+#endif
+            }
+            catch (Exception ex) { ShowBar(); SetStatusTimed("游戏搭档启动失败：" + ex.Message, 5000); }
+        }
         public void ShowBar()
         {
+#if FUSION
+            if (_player != null && !_player.IsDisposed && _player.Visible)
+                _player.ReturnToBar();
+#endif
             ApplyLayout();
             Point loc = Location;
             if (loc.X <= -3000 || loc.Y <= -3000) PlaceTopCenter();
@@ -2115,6 +2134,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // Ctrl+N clears the input (a fresh task). Ctrl+= / Ctrl+- / Ctrl+0 zoom.
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.G)) { OpenGame(); return true; }
             Keys k = keyData & Keys.KeyCode;
             bool ctrl = (keyData & Keys.Control) == Keys.Control;
             if (k == Keys.Enter)
@@ -2361,6 +2381,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // Tray "退出": stop the task, close the bar, end the process.
         public void ExitApp()
         {
+#if FUSION
+            if (_player != null && !_player.IsDisposed) _player.Close();
+#endif
             try { _stop = true; } catch { }
             try { PanicStop(); } catch { }
             try { CloseAgentCard(); } catch { }
@@ -2515,6 +2538,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 return;
             }
             _input.Text = "";
+            if (text.Equals("/game",StringComparison.OrdinalIgnoreCase) || text == "游戏搭档") { OpenGame(); return; }
             StartTask(text);
         }
 
@@ -2593,7 +2617,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_input != null) _input.Visible = true;
             if (_hint != null) _hint.Visible = _input != null && _input.Text.Length == 0;
             if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
-            _voiceOn = false;
             try { if (_recognizer != null) _recognizer.RecognizeAsyncStop(); } catch { }
             ApplyRegion();
             Invalidate();
@@ -2630,14 +2653,12 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     _recognizer = eng;
                 }
                 _recognizer.RecognizeAsync(RecognizeMode.Multiple);
-                _voiceOn = true;
                 return true;
             }
             catch
             {
                 try { if (_recognizer != null) _recognizer.Dispose(); } catch { }
                 _recognizer = null;
-                _voiceOn = false;
                 if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
                 return false;
             }
@@ -2645,14 +2666,12 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         private void StopVoice()
         {
-            _voiceOn = false;
             if (_micBtn != null) { _micBtn.Active = false; _micBtn.Invalidate(); }
             try { if (_recognizer != null) _recognizer.RecognizeAsyncStop(); } catch { }
         }
 
         private void StopVoiceHard()
         {
-            _voiceOn = false;
             _listening = false;
             try
             {
@@ -2978,7 +2997,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         // Pause while the *user* is moving the mouse. The agent's pointer is its
         // own now, so the system cursor only moves when the user moves it (or
-        // during the brief real fallback, which syncs _lastSysX/_lastSysY).
+        // while the task is running).
         private bool CheckPause()
         {
             Point p = CursorPos();
@@ -3384,29 +3403,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             return p;
         }
 
-        private void SendMouse(uint flags, uint data)
-        {
-            INPUT[] arr = new INPUT[1];
-            arr[0].type = INPUT_MOUSE;
-            arr[0].u.mi.dx = 0;
-            arr[0].u.mi.dy = 0;
-            arr[0].u.mi.mouseData = data;
-            arr[0].u.mi.dwFlags = flags;
-            arr[0].u.mi.time = 0;
-            arr[0].u.mi.dwExtraInfo = IntPtr.Zero;
-            uint sent = SendInput(1, arr, Marshal.SizeOf(typeof(INPUT)));
-            if (sent != 1)
-                throw new Exception("SendInput 失败 (Win32 " + Marshal.GetLastWin32Error() + ")");
-        }
-
-        private static void ButtonFlags(string button, out uint down, out uint up)
-        {
-            string b = (button == null ? "left" : button).ToLowerInvariant();
-            if (b == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; return; }
-            if (b == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; return; }
-            down = MOUSEEVENTF_LEFTDOWN; up = MOUSEEVENTF_LEFTUP;
-        }
-
         // Move only the agent's own pointer (the visual AgentCursor) and the
         // virtual position. Never touches the system cursor.
         private void VirtualMove(int x, int y)
@@ -3414,16 +3410,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             _agentX = x;
             _agentY = y;
             try { CursorSlide(x, y); } catch { }
-        }
-
-        // Real system-pointer move — fallback paths only. Syncs the last-known
-        // system cursor position so CheckPause never mistakes it for the user.
-        private void MoveTo(int x, int y)
-        {
-            VirtualMove(x, y);
-            if (!SetCursorPos(x, y))
-                throw new Exception("SetCursorPos 失败 (Win32 " + Marshal.GetLastWin32Error() + ")");
-            SyncSysCursor(x, y);
         }
 
         private static IntPtr MakeLParam(int x, int y)
@@ -3534,71 +3520,18 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             return "post";
         }
 
-        // (c) Fallback: borrow the real system pointer briefly and put it right
-        // back, whatever happened.
-        private string RealClick(int sx, int sy, string button, int count)
-        {
-            uint down, up;
-            ButtonFlags(button, out down, out up);
-            Point orig = CursorPos();
-            try
-            {
-                VirtualMove(sx, sy);
-                if (!SetCursorPos(sx, sy))
-                    throw new Exception("SetCursorPos 失败 (Win32 " + Marshal.GetLastWin32Error() + ")");
-                SyncSysCursor(sx, sy);
-                Thread.Sleep(_cfg.ActionDelayMs);
-                for (int i = 0; i < count; i++)
-                {
-                    SendMouse(down, 0);
-                    Thread.Sleep(_cfg.ClickHoldMs);
-                    SendMouse(up, 0);
-                    if (i < count - 1) Thread.Sleep(_cfg.ActionDelayMs);
-                }
-            }
-            finally
-            {
-                SetCursorPos(orig.X, orig.Y);
-                SyncSysCursor(orig.X, orig.Y);
-            }
-            return "real";
-        }
-
-        // Unified click: UIA → window messages → real fallback. The agent's own
-        // pointer slides to the target first (visual only).
+        // Stop if the receiver cannot accept target-bound input.
         private string VirtualClick(int sx, int sy, string button, int count)
         {
             VirtualMove(sx, sy);
             if (TryUiaClickAt(sx, sy, button, count)) return "uia";
             string post = TryPostClick(sx, sy, button, count);
             if (post != null) return post;
-            return RealClick(sx, sy, button, count);
-        }
-
-        private void DragTo(Point from, Point to, int durationMs)
-        {
-            MoveTo(from.X, from.Y);
-            Thread.Sleep(_cfg.ActionDelayMs);
-            SendMouse(MOUSEEVENTF_LEFTDOWN, 0);
-            Thread.Sleep(_cfg.ActionDelayMs);
-            int steps = Math.Max(2, durationMs / 16);
-            for (int i = 1; i <= steps; i++)
-            {
-                if (_stop) break;
-                int x = from.X + (int)Math.Round((to.X - from.X) * (double)i / steps);
-                int y = from.Y + (int)Math.Round((to.Y - from.Y) * (double)i / steps);
-                SetCursorPos(x, y);
-                SyncSysCursor(x, y);
-                _agentX = x;
-                _agentY = y;
-                Thread.Sleep(Math.Max(1, durationMs / steps));
-            }
-            Thread.Sleep(_cfg.ActionDelayMs);
-            SendMouse(MOUSEEVENTF_LEFTUP, 0);
+            throw new InvalidOperationException("目标不接受窗口点击，已保留系统鼠标位置。");
         }
 
         // PostMessage drag: down at from → 10 moves → up at to. Returns null when
-        // the messages could not be posted (caller falls back to the real path).
+        // the messages could not be posted.
         private string TryPostDrag(Point from, Point to, int durationMs)
         {
             IntPtr hwnd = DeepestChildAt(from.X, from.Y);
@@ -3643,11 +3576,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             return "post";
         }
 
-        private void ScrollBy(int dx, int dy)
-        {
-            if (dy != 0) SendMouse(MOUSEEVENTF_WHEEL, unchecked((uint)(dy * 120)));
-            if (dx != 0) SendMouse(MOUSEEVENTF_HWHEEL, unchecked((uint)(dx * 120)));
-        }
 
         private static void AddKey(List<INPUT> batch, ushort vk, bool up)
         {
@@ -3941,8 +3869,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                         string path = TryPostDrag(from, to, dur);
                         if (path == null)
                         {
-                            DragTo(from, to, dur);
-                            path = "real";
+                            throw new InvalidOperationException("目标不接受窗口拖动。");
                         }
                         else
                         {
@@ -3962,13 +3889,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                         }
                         int dy = IntOf(act, "dy", 0);
                         int dx = IntOf(act, "dx", 0);
-                        string path = hasPoint ? TryPostScroll(sx, sy, dx, dy) : null;
-                        if (path == null)
-                        {
-                            if (hasPoint) MoveTo(sx, sy);
-                            ScrollBy(dx, dy);
-                            path = "real";
-                        }
+                        if (!hasPoint) { sx = _agentX; sy = _agentY; }
+                        string path = TryPostScroll(sx, sy, dx, dy);
+                        if (path == null) throw new InvalidOperationException("目标不接受窗口滚动。");
                         return "scroll dy=" + dy + " dx=" + dx + " [" + path + "]";
                     }
                 case "type":
@@ -4372,7 +4295,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
     // (UpdateLayeredWindow + a 32bpp ARGB bitmap drawn with GDI+): the tinted
     // tail-less pointer, its aura / shadow / glow, and the "DeepDive" name tag.
     // It runs on its own STA thread; a 15 ms timer on that thread reads the
-    // shared state below, eases the pointer (0.28 s ease-in-out) and hides it
+    // shared state below, eases the pointer (a short interval ease-in-out) and hides it
     // when the idle timer runs out.
     internal static class CursorCompanion
     {
@@ -4380,6 +4303,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         public static readonly Stopwatch Clock = Stopwatch.StartNew();
 
         // shared state, guarded by Sync
+        public static int SlideMs = 145;
         public static bool Wanted;
         public static bool Hold;
         public static float CurX, CurY;
@@ -4444,7 +4368,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             }
         }
 
-        // A step point: glide there in 0.28 s. Outside a run the companion hides
+        // A step point: glide there in a short interval. Outside a run the companion hides
         // 3.5 s after this last point.
         public static void Point(int sx, int sy)
         {
@@ -4465,7 +4389,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     FromX = CurX; FromY = CurY;
                     ToX = sx; ToY = sy;
                     AnimStart = now;
-                    AnimMs = 280;
+                    AnimMs = SlideMs;
                     Animating = true;
                 }
                 HideAt = Hold ? 0 : now + 3500;
@@ -5686,6 +5610,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 ContextMenuStrip menu = new ContextMenuStrip();
                 menu.Items.Add("DeepDive 唤醒 (" + form.HotkeyLabel + ")", null,
                     delegate(object s, EventArgs e) { try { form.ShowBar(); } catch { } });
+                menu.Items.Add("游戏搭档   Ctrl+G", null, delegate { form.OpenGame(); });
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("退出", null,
                     delegate(object s, EventArgs e) { try { form.ExitApp(); } catch { } });
@@ -5752,7 +5677,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
     // ---- entry point ------------------------------------------------------
     internal static class Program
     {
-        public const string VERSION = "0.7.0";
+        public const string VERSION = "0.8.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -5925,7 +5850,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         [STAThread]
-        private static int Main(string[] args)
+        internal static int Main(string[] args)
         {
             // winexe: a console is only reachable through the parent process,
             // and only for the CLI-shaped invocations.
@@ -5943,11 +5868,14 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             try { ServicePointManager.Expect100Continue = false; } catch { }
 
             // Per-monitor-v2 awareness keeps screen coordinates, the StretchBlt
-            // capture and SetCursorPos in the same physical-pixel space.
+            // capture and the virtual pointer in the same physical-pixel space.
             bool a = false;
             try { a = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { a = false; }
             if (!a) { try { SetProcessDPIAware(); } catch { } }
 
+            bool startGame=Array.IndexOf(args,"--game")>=0;
+            bool openBar=Array.IndexOf(args,"--overlay")>=0;
+            args=Array.FindAll(args,delegate(string v){return v!="--game" && v!="--overlay";});
             Options opt = ParseArgs(args);
             Config cfg = ConfigResolver.Load(opt);
 
@@ -6044,6 +5972,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 return 0;
             }
             TrayIcon.Install(form);
+#if FUSION
+            DeepDive.Play.Startup.Bind(form);
+#endif
             bool testTranscript = EnvFlag("DEEPDIVE_TEST_TRANSCRIPT");
             if (opt.Voice)
             {
@@ -6051,7 +5982,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 form.ShowBar();
                 form.EnterListening();
             }
-            else if (opt.Smoke || testTranscript) form.ShowBar();
+            else if (startGame) form.Shown+=delegate {form.BeginInvoke((Action)form.OpenGame);};
+            else if (opt.Smoke || testTranscript || openBar) form.ShowBar();
             else form.HideAtStartup();
             if (testTranscript) form.SeedTestTranscript();
             Application.Run(new ApplicationContext(form));

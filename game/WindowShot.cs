@@ -11,7 +11,7 @@ using Windows.Graphics.Imaging;
 
 namespace DeepDive.Play
 {
-    // A one-shot, HWND-scoped capture. No screen copy and no desktop fallback.
+    // A reusable HWND-scoped capture. No screen copy and no desktop fallback.
     internal static class WindowShot
     {
         [ComImport, Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -91,47 +91,152 @@ namespace DeepDive.Play
             return rectangle;
         }
 
-        public static Bitmap Take(IntPtr hwnd, CancellationToken stop)
+internal static int Created;
+        // Sessions belong to a foreground user request, never to the lifetime of the app.
+        // Keep only the newest GPU frame. No pixel readback while a model is responding.
+        internal sealed class Session : IDisposable
         {
-            stop.ThrowIfCancellationRequested();
-            Rectangle initial = Bounds(hwnd);
-            if (!GraphicsCaptureSession.IsSupported()) throw new InvalidOperationException("当前系统不支持独立窗口捕获。");
-            GraphicsCaptureItem item=GetItem(hwnd);
-            if (item.Size.Width<1 || item.Size.Height<1 || item.Size.Width>8192 || item.Size.Height>8192)
-                throw new InvalidOperationException("游戏窗口尺寸不合适。");
-            using (var device=CreateDevice())
-            using (var pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,2,item.Size))
-            using (var session=pool.CreateCaptureSession(item))
+            readonly object frames=new object(), readers=new object();
+            readonly IntPtr hwnd;
+            IDirect3DDevice device;
+            Direct3D11CaptureFramePool pool;
+            GraphicsCaptureItem item;
+            GraphicsCaptureSession session;
+            Direct3D11CaptureFrame latest;
+            byte[] bytes;
+            long arrival;
+            bool closed, failed;
+
+            internal Session(IntPtr window)
             {
-                session.IsCursorCaptureEnabled=false;
-                session.StartCapture();
-                Direct3D11CaptureFrame next=null;
-                for (int i=0; i<150 && next==null; i++)
+                hwnd=window;
+                Bounds(hwnd);
+                if(!GraphicsCaptureSession.IsSupported())
+                    throw new InvalidOperationException("当前系统不支持独立窗口捕获。");
+                try
                 {
-                    stop.ThrowIfCancellationRequested();
-                    next=pool.TryGetNextFrame();
-                    if (next==null) Thread.Sleep(14);
+                    item=GetItem(hwnd);
+                    var size=item.Size;
+                    if(size.Width<1 || size.Height<1 || size.Width>8192 || size.Height>8192)
+                        throw new InvalidOperationException("游戏窗口尺寸不合适。");
+                    device=CreateDevice();
+                    pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,3,size);
+                    session=pool.CreateCaptureSession(item);
+                    session.IsCursorCaptureEnabled=false;
+                    pool.FrameArrived+=Arrived;
+                    item.Closed+=OnClosed;
+                    session.StartCapture();
+                    Interlocked.Increment(ref Created);
                 }
-                if (next==null) throw new InvalidOperationException("没有捕获到游戏画面，请将游戏恢复到窗口模式。");
-                using (var frame=next)
-                using (var image=SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask(stop).GetAwaiter().GetResult())
+                catch { Dispose(); throw; }
+            }
+            void OnClosed(GraphicsCaptureItem sender,object args)
+            {
+                lock(frames){ failed=true;Monitor.PulseAll(frames); }
+            }
+            void Arrived(Direct3D11CaptureFramePool sender,object args)
+            {
+                lock(frames)
                 {
-                    stop.ThrowIfCancellationRequested();
-                    int w=image.PixelWidth, h=image.PixelHeight;
-                    if (w!=frame.ContentSize.Width || h!=frame.ContentSize.Height || Bounds(hwnd)!=initial)
-                        throw new InvalidOperationException("窗口刚刚移动或缩放，请重试。");
-                    var crop = Crop(hwnd, initial, w, h);
-                    byte[] data=new byte[checked(w*h*4)];
-                    image.CopyToBuffer(data.AsBuffer());
-                    using (var bitmap = new Bitmap(w,h,PixelFormat.Format32bppRgb))
+                    if(closed || failed)return;
+                    try
                     {
-                        BitmapData dst=bitmap.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,bitmap.PixelFormat);
-                        try { Marshal.Copy(data,0,dst.Scan0,data.Length); }
-                        finally { bitmap.UnlockBits(dst); }
-                        return bitmap.Clone(crop,PixelFormat.Format24bppRgb);
+                        var next=sender.TryGetNextFrame();
+                        if(next==null)return;
+                        var old=latest;
+                        latest=next;
+                        arrival=System.Diagnostics.Stopwatch.GetTimestamp();
+                        if(old!=null)old.Dispose();
+                    }
+                    catch { failed=true; }
+                    Monitor.PulseAll(frames);
+                }
+            }
+            Direct3D11CaptureFrame Fresh(CancellationToken token)
+            {
+                var wait=System.Diagnostics.Stopwatch.StartNew();
+                lock(frames)
+                {
+                    while(true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(closed || failed)throw new InvalidOperationException("游戏窗口已关闭或捕获已中断。");
+                        if(latest!=null)
+                        {
+                            var frame=latest;latest=null;
+                            if((System.Diagnostics.Stopwatch.GetTimestamp()-arrival)<System.Diagnostics.Stopwatch.Frequency/5)
+                                return frame;
+                            frame.Dispose();
+                        }
+                        if(wait.ElapsedMilliseconds>=1800)
+                            throw new InvalidOperationException("游戏没有可用的新画面，请恢复窗口后重试。");
+                        Monitor.Wait(frames,24);
                     }
                 }
             }
+            internal Bitmap Read(CancellationToken token,int maxWidth=0)
+            {
+                lock(readers)
+                {
+                    var initial=Bounds(hwnd);
+                    using(var frame=Fresh(token))
+                    using(var image=SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask(token).GetAwaiter().GetResult())
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int w=image.PixelWidth,h=image.PixelHeight;
+                        if(w!=frame.ContentSize.Width || h!=frame.ContentSize.Height || Bounds(hwnd)!=initial)
+                            throw new InvalidOperationException("游戏窗口刚刚移动或缩放，已暂停。");
+                        var crop=Crop(hwnd,initial,w,h);
+                        int length=checked(w*h*4);
+                        if(bytes==null || bytes.Length!=length) bytes=new byte[length];
+                        image.CopyToBuffer(bytes.AsBuffer());
+                        var pin=GCHandle.Alloc(bytes,GCHandleType.Pinned);
+                        try
+                        {
+                            using(var surface=new Bitmap(w,h,w*4,PixelFormat.Format32bppRgb,pin.AddrOfPinnedObject()))
+                            {
+                                if(maxWidth<=0 || crop.Width<=maxWidth)return surface.Clone(crop,PixelFormat.Format24bppRgb);
+                                int hh=(int)Math.Round((double)maxWidth*crop.Height/crop.Width);
+                                var dst=new Bitmap(maxWidth,hh,PixelFormat.Format24bppRgb);
+                                try
+                                {
+                                    using(var g=Graphics.FromImage(dst))
+                                    {
+                                        g.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                                        g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                                        g.DrawImage(surface,new Rectangle(0,0,maxWidth,hh),crop,GraphicsUnit.Pixel);
+                                    }
+                                    return dst;
+                                }catch{dst.Dispose();throw;}
+                            }
+                        }
+                        finally{pin.Free();}
+                    }
+                }
+            }
+            public void Dispose()
+            {
+                lock(frames)
+                {
+                    if(closed)return;
+                    closed=true;Monitor.PulseAll(frames);
+                }
+                lock(readers)
+                {
+                    if(pool!=null)pool.FrameArrived-=Arrived;
+                    if(item!=null)item.Closed-=OnClosed;
+                    if(latest!=null){latest.Dispose();latest=null;}
+                    if(session!=null)session.Dispose();
+                    if(pool!=null)pool.Dispose();
+                    if(device!=null)device.Dispose();
+                    bytes=null;item=null;
+                }
+            }
+        }
+        public static Bitmap Take(IntPtr hwnd,CancellationToken stop)
+        {
+            stop.ThrowIfCancellationRequested();
+            using(var s=new Session(hwnd))return s.Read(stop);
         }
     }
 }

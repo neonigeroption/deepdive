@@ -1,5 +1,9 @@
 # DeepDive · Skydive for DeepSeek
 
+**Version 0.8.0** · [Windows x64 download](https://github.com/neonigeroption/deepdive/raw/v0.8.0/game/bin/DeepDive.Game.exe) · [Game setup](game/README.md)
+
+The desktop bar and the Drunken Goddess: Reflux 1.0.0 companion share a layered pointer. Press Ctrl+G to switch. Game mode uses window-scoped capture, one session per task, streamed replies and visual checks between actions. Cup navigation temporarily repositions the background game window at 1600 × 900. The game can still move the system pointer. Screen images go to the configured model. The underlying armed host can still operate the real mouse and keyboard.
+
 Give a DeepSeek Harness (DSH) agent **eyes on the screen and its own mouse and keyboard**: watch in real time, act while you talk, stop at any moment.
 
 [中文](README.md) · [Architecture](docs/architecture.md) · [Skydive parity](docs/skydive-parity.md) · [Contributing](CONTRIBUTING.md) · [MIT](LICENSE)
@@ -36,8 +40,8 @@ Everything here is original work: no Skydive / `openai-skydive` code, protocol, 
 | --- | --- |
 | Press **Ctrl+Alt+Space** (the primary chord; Microsoft Pinyin owns plain Ctrl+Space) | A command bar appears at the top centre of the screen (560×56 capsule + 40-high status pill, top-most, borderless, no taskbar entry) with the text box focused; press again to hide. Ctrl+Space is registered too when it is free |
 | Type (or press 🎙 and speak), hit Enter | It **starts looking and acting right away**: screenshot → model answers with JSON → it executes the action list → screenshot again, until `done:true` |
-| While it works | A **Skydive-look pointer of its own**: a 210×64 per-pixel transparent window with a tail-less `#4D6BFA` blue pointer, white edge and glow, plus a rounded `DeepDive` name tag; it appears when a task starts, glides to each action point in 0.28 s ease-in-out, and hides 3.5 s after the last action / 1.8 s after the run ends. **Normal clicks no longer move your physical mouse** |
-| How it clicks | UIA patterns first (`Invoke` / `Toggle` / `SelectionItem` / `Expand`, `SetFocus` for Edit / Document) → `PostMessage` mouse messages → only then a brief real-pointer borrow (`SetCursorPos` + `SendInput`) that is restored at once; the result carries `[uia\|post\|real]`. `move` only moves the overlay's own pointer; `scroll` / `drag` try `PostMessage` first |
+| While it works | A **Skydive-look pointer of its own**: a 210×64 per-pixel transparent window with a tail-less `#4D6BFA` blue pointer, white edge and glow, plus a rounded `DeepDive` name tag; it appears when a task starts, glides to each action point in 0.145 s ease-in-out, and hides 3.5 s after the last action / 1.8 s after the run ends. **Normal clicks no longer move your physical mouse** |
+| How it clicks | UI Automation then window messages. Unsupported pointer operations stop with an error. |
 | Acting on controls | Each step it also gets a **control-tree digest** of the foreground window (≤40 lines), so it can click a button by name, fill a text box, bring a window to the front, launch a program or paste a block of text |
 | Type another line while it works | That line is queued as a **mid-flight instruction** and injected into the next model step (`用户补充: …`) — no need to wait for it to stop |
 | Press **Esc** | One layer at a time: **listening → stop listening; task running → stop it; output card expanded → collapse it; otherwise → hide the bar**. The global panic chords are **Ctrl+Alt+Q** / **Ctrl+Alt+Esc** (two side-by-side aliases, stopping listening and the task); the **停止** button does the same |
@@ -63,7 +67,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; 
 
 **New in overlay 0.5.0**:
 
-- **Skydive-look cursor companion** — a 210×64 DIP, `UpdateLayeredWindow` per-pixel transparent, click-through top-most window (`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`): custom tail-less blue pointer (DeepSeek tint `#4D6BFA`, white edge at 0.62 α, black shadow + tint glow + two soft aura ellipses) and a rounded `DeepDive` name tag; the tip sits at window `(9,9)` and aligns to the target point, gliding in 0.28 s ease-in-out; it hides 3.5 s after the last action and 1.8 s after the run ends.
+- **Skydive-look cursor companion** — a 210×64 DIP, `UpdateLayeredWindow` per-pixel transparent, click-through top-most window (`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`): custom tail-less blue pointer (DeepSeek tint `#4D6BFA`, white edge at 0.62 α, black shadow + tint glow + two soft aura ellipses) and a rounded `DeepDive` name tag; the tip sits at window `(9,9)` and aligns to the target point, gliding in 0.145 s ease-in-out; it hides 3.5 s after the last action and 1.8 s after the run ends.
 - **Truly independent pointer** — `VirtualClick` has three tiers: UIA `FromPoint` patterns `Invoke` / `Toggle` / `SelectionItem` / `Expand` (Edit / Document use `SetFocus`) → `PostMessage` mouse messages (`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`, double click uses `DBLCLK`) → a brief `SetCursorPos` + `SendInput` borrow that is restored immediately. `move` no longer touches the system cursor; `scroll` / `drag` try `PostMessage` first; the pause rule is “the user is moving the mouse → wait 700 ms of stillness”.
 - **Skydive-style command bar** — 560×56 capsule (radius 28, `#272727` dark glass), caption `新任务` / `给正在跑的任务补充`, placeholder `Tell DeepDive what to do`, 17pt input, 38 round mic button, 38 white round stop button with a black rounded square, and a 40-high status pill below; top-centre 24 DIP below the work-area top, draggable with remembered position, zoomed 0.7–1.6 by `Ctrl+=` / `Ctrl+-` / `Ctrl+0` and remembered.
 - **Hotkeys** — **Ctrl+Alt+Space** is primary (Microsoft Pinyin owns Ctrl+Space); Ctrl+Space is also registered when free; `--hotkey` overrides; `Ctrl+N` clears the input; `Esc` stops a task / hides the idle bar.
@@ -97,7 +101,7 @@ This repo also carries the **6.3astra (GPT-6.3 Astra / Codex) edition built for 
 
 | from the 6.3astra edition | from the DeepSeek overlay | fused result |
 | --- | --- | --- |
-| in-window virtual pointer (`AimMarker`, 245 ms travel, blue-violet gradient + bubble) | Skydive-style cursor companion (210×64 layered, 0.28 s ease) | the pointer lives inside the target window and **does not move the system cursor** |
+| in-window virtual pointer (`AimMarker`, 245 ms travel, blue-violet gradient + bubble) | Skydive-style cursor companion (210×64 layered, 0.145 s ease) | the pointer lives inside the target window and **does not move the system cursor** |
 | `GameWindow` (window-message input, foreground/background rebind) | `VirtualClick` (UIA → PostMessage → real input last) | both desktop and game prefer the no-hijack path |
 | `CupInput` still-frame (freeze the view, nudge the window, restore) | voice listening / output card + transcript / Esc layers | you can talk to it and read the transcript while playing |
 | `Fingerprint` (90×50 stability check) | streaming DeepSeek (`reasoning_effort=off`) | it waits while the screen is still animating |

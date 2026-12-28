@@ -28,3 +28,5 @@ Thumbs.db
 # 本机环境
 .env
 .env.local
+
+game/bin/GameChecks.exe

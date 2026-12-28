@@ -1,3 +1,4 @@
+param([switch]$Test, [switch]$Benchmark)
 $ErrorActionPreference='Stop'
 $sys = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $csc = Join-Path $sys 'csc.exe'
@@ -9,6 +10,17 @@ $out = Join-Path $PSScriptRoot 'bin'
 $target=Join-Path $out 'DeepDive.Game.exe'
 $sources=Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Select-Object -ExpandProperty FullName
 $refs=@('/nologo','/target:winexe','/platform:x64','/codepage:65001','/optimize+','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Runtime.dll','/r:System.Runtime.InteropServices.WindowsRuntime.dll','/r:System.Runtime.WindowsRuntime.dll',"/r:$md","/out:$target")
-& $csc @refs @sources
+$speech=Get-ChildItem -Path "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Speech\*\System.Speech.dll" -File | Select-Object -First 1
+if(!$speech){throw 'System.Speech is required'}
+$overlay=Join-Path $PSScriptRoot '..\overlay\DeepDiveOverlay.cs'
+$refs+=@('/define:FUSION','/main:DeepDive.Play.Startup',"/lib:$sys\WPF",("/r:"+$speech.FullName),'/r:UIAutomationClient.dll','/r:UIAutomationTypes.dll','/r:WindowsBase.dll')
+if($Test -or $Benchmark){
+    $refs=$refs | Where-Object { $_ -notmatch '^/(out|target|main):' }
+    $target=Join-Path $out 'GameChecks.exe'
+    $refs+=@('/target:exe','/main:DeepDive.Play.GameChecks',"/out:$target")
+    $sources+=Join-Path $PSScriptRoot 'tests\GameChecks.cs'
+}
+& $csc /utf8output @refs @sources $overlay
 if($LASTEXITCODE -ne 0){throw "csc failed"}
-Write-Output $target
+if($Benchmark){ & $target --bench } elseif($Test){ & $target } else { Write-Output $target }
+if($LASTEXITCODE -ne 0){throw "Game checks failed"}

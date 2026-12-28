@@ -21,10 +21,15 @@ namespace DeepDive.Play
             if(Math.Abs(b.Width/(double)b.Height-16.0/9)>.085)return false;
             for(int i=0;i<3;i++){
                 double x=.5+.152*(i-1);
-                if(Bright(b,x,.688,.028,.055,false)>32)glasses++;
+                if(Bright(b,x,.688,.028,.055,false)>80)glasses++;
                 if(Bright(b,x,.475,.024,.066,true)>12)hot=i;
             }
-            return glasses>=2;
+            // Pink menu rows and bright intro frames used to pass a two-patch
+            // brightness test. Require all glasses AND both dark gaps.
+            if(glasses==3 && Bright(b,.425,.688,.026,.052,false)<20 &&
+               Bright(b,.575,.688,.026,.052,false)<20)return true;
+            hot=-1;
+            return false;
         }
         internal static void Calibrate(Decision d, int width, int height,int selected)
         {

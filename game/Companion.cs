@@ -32,6 +32,7 @@ namespace DeepDive.Play
         CancellationTokenSource current;
         bool running,busy,registered,starting,shutting,pointing,autoCups=true,aligning;
         int epoch,steps;
+        bool resumeAfterChat;
         GameWindow target;
         Point clientAim;
         Size sizeAtAim;
@@ -56,7 +57,7 @@ namespace DeepDive.Play
         {
             if(e.Button==MouseButtons.Left){ReleaseCapture(); Send(Handle,0xA1,new IntPtr(2),IntPtr.Zero);}
         }
-        public Companion()
+        public Companion(Action openBar=null)
         {
             AutoScaleMode=AutoScaleMode.None;
             var area=Screen.PrimaryScreen.WorkingArea;
@@ -72,6 +73,10 @@ namespace DeepDive.Play
             model=Caption("DeepSeek V4.1 Flash   /   Go",60,37,226,20,small,Look.Muted);
             var mini=ButtonAt("−",310,15,32,32,delegate{WindowState=FormWindowState.Minimized;});
             var close=ButtonAt("×",350,15,32,32,delegate{Close();});
+            if(openBar!=null) {
+                var toBar=ButtonAt("悬浮条",242,16,65,31,delegate{openBar();});
+                toBar.Font=small;
+            }
             mini.Font=close.Font=heading;mini.FillColor=close.FillColor=Look.BG;
             mini.AccessibleName="最小化";close.AccessibleName="关闭";
             status=Caption("正在连接",34,72,205,24,em,Look.Mint);
@@ -94,21 +99,21 @@ namespace DeepDive.Play
             box.Bounds=R(34,height-77,267,26);box.AccessibleName="和 DeepDive 聊天";box.TabIndex=0;box.ImeMode=ImeMode.On;Controls.Add(box);
             send=ButtonAt("发送",309,height-86,66,36,delegate{Submit();});send.FillColor=Look.User;
             box.KeyDown+=delegate(object s, KeyEventArgs e){if(e.KeyCode==Keys.Enter && !e.Alt){ e.SuppressKeyPress=true;Submit(); }};
-            KeyDown+=delegate(object s,KeyEventArgs e){if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Stop("已暂停");}};
-            FormClosing+=delegate{shutting=true;watch.Stop();Cancel();arrow.Dismiss();if(registered)UnregisterHotKey(Handle,Hot);};
+            KeyDown+=delegate(object s,KeyEventArgs e){if(openBar!=null && e.Control && e.KeyCode==Keys.G){e.SuppressKeyPress=true;openBar();return;}if(e.KeyCode==Keys.Escape){e.SuppressKeyPress=true;Stop("已暂停");}};
+            FormClosing+=delegate{shutting=true;watch.Stop();Cancel();brain.Release();arrow.Dismiss();if(registered)UnregisterHotKey(Handle,Hot);};
             FormClosed+=delegate{arrow.Dispose();watch.Dispose();};
             Shown+=delegate{
                 registered=RegisterHotKey(Handle,Hot,0x4003,0x78);
                 SendMessage(box.Handle,0x1501,new IntPtr(1),"问问我，或告诉我下一步怎么玩");
                 Notice("我可以帮你玩，也能只看画面聊两句。蓝色箭头是我的，你可以继续用自己的鼠标。",false,false);
-                Notice("点「指给我看」就能看我指哪儿。我会自己移动、选杯和确认。动鼠标时我会等你停下。",false,false);
+                Notice("我会自己移动、选杯和确认。选杯时窗口会短暂对齐，想自己选可以点右上角。",false,false);
                 Notice("仅在发问或代玩时，将游戏窗口和近期对话发给 DeepSeek。",false,true);
                 RefreshGame();box.Focus();watch.Start();
             };
-            watch.Interval=350;int tick=0;
+            watch.Interval=95;int tick=0;
             watch.Tick+=delegate{
-                if(shutting)return;
-                if((++tick)%4==0 && !busy && !starting)RefreshGame();
+                if(shutting || !Visible)return;
+                if((++tick)%15==0 && !busy && !starting)RefreshGame();
                 Track();
                 if(busy && running && target!=null && GameWindow.GetForegroundWindow()==target.Handle)Stop("你已接手，AI 暂停");
             };
@@ -151,7 +156,7 @@ namespace DeepDive.Play
                 if(g!=null && target!=null && target.Id==g.Id && target.Handle==g.Handle && target.Birth==g.Birth)return;
                 if(g==null && target==null && status.Text=="等待游戏")return;
                 target=g; HideMarker();
-                State(g==null?"等待游戏":"已连接 · 待命",g==null?"可以先打字聊天，或打开 U 盘中的游戏。":"你打字时，AI 只会操作后台的游戏窗口。");
+                State(g==null?"等待游戏":"已连接 · 待命",g==null?"先聊两句，或选择游戏启动程序。":"你打字时，AI 只会操作后台的游戏窗口。");
             }catch(Exception x){target=null;State("连接暂停",x.Message);}
         }
         void HideMarker(){pointing=false;arrow.Dismiss();}
@@ -164,8 +169,8 @@ namespace DeepDive.Play
                 if(game.Size!=sizeAtAim){HideMarker();return;}
                 Point a=new Point(game.Left+clientAim.X,game.Top+clientAim.Y);
                 var owner=GameWindow.GetAncestor(GameWindow.WindowFromPoint(a),2);
-                if(owner!=target.Handle && (!arrow.IsHandleCreated || owner!=arrow.Handle)){arrow.Dismiss();return;}
-                if(!arrow.Visible || (Math.Abs(arrow.Left+10-a.X)>2 || Math.Abs(arrow.Top+10-a.Y)>2) && (DateTime.UtcNow-lastAim).TotalMilliseconds>340)
+                if(owner!=target.Handle){arrow.Dismiss();return;}
+                if(!arrow.Visible || arrow.X!=a.X || arrow.Y!=a.Y)
                     arrow.PointAt(a.X,a.Y,false);
             }catch{HideMarker();}
         }
@@ -181,20 +186,29 @@ namespace DeepDive.Play
         {
             ++epoch;var c=current;current=null;
             if(c!=null)c.Cancel();
-            busy=running=false;
+            busy=running=aligning=false;
         }
+        internal void ReturnToBar(){Stop("已切换至悬浮条");Hide();}
         void Stop(string reason)
         {
-            Cancel();HideMarker();State(reason,"可以继续聊天，或点「继续玩」接着来。");
+            Cancel();resumeAfterChat=false;brain.Release();HideMarker();State(reason,"可以继续聊天，或点「继续玩」接着来。");
         }
         async void Toggle(object sender,EventArgs e)
         {
             if(busy){Stop("已暂停");return;}
+            if(starting)return;
             RefreshGame();
             if(target!=null){Run(24,false);return;}
             if(starting)return;
             starting=true;State("正在启动","等待酒馆窗口就绪…");
             try{
+                if(!GameWindow.Installed){
+                    using(var pick=new OpenFileDialog()){
+                        pick.Title="选择游戏启动程序";pick.Filter=GameWindow.RootName+"|"+GameWindow.RootName+".exe";
+                        if(pick.ShowDialog(this)!=DialogResult.OK)return;
+                        GameWindow.Configure(pick.FileName);
+                    }
+                }
                 if(!File.Exists(GameWindow.NavigationPath)){
                     Directory.CreateDirectory(Path.GetDirectoryName(GameWindow.NavigationPath));
                     using(var f=new FileStream(GameWindow.NavigationPath,FileMode.CreateNew,FileAccess.Write))
@@ -206,7 +220,7 @@ namespace DeepDive.Play
                 int h0=w0*9/16;
                 GameWindow.Launch(w0,h0,area.Left+S(18),area.Top+Math.Max(S(50),(area.Height-h0)/2));
                 for(int i=0;i<65 && !shutting;i++){
-                    await Task.Delay(550);var g=GameWindow.Find();if(g==null)continue;
+                    await Task.Delay(280);if(shutting)return;var g=GameWindow.Find();if(g==null)continue;
                     await Task.Delay(1000);
                     if(!shutting) await Task.Run(delegate{g.YieldAfterLaunch();});
                     break;
@@ -216,27 +230,35 @@ namespace DeepDive.Play
         }
         async void Submit()
         {
-            string s=box.Text.Trim();if(s.Length==0 || shutting)return;
+            string s=box.Text.Trim();if(s.Length==0 || shutting || starting)return;
             box.Clear();box.Focus();Notice(s,true);
             if(s=="暂停" || s=="停" || s=="停止" || s=="停下" || s=="/stop"){Stop("已暂停");return;}
             if(s=="继续" || s=="开始玩" || s=="继续玩" || s=="你来玩" || s=="开始代玩"){Run(24,false);return;}
-            bool resume=running && busy;
+            bool resume=running || resumeAfterChat; resumeAfterChat=resume; brain.ClearIntent();
             Cancel();var c=new CancellationTokenSource();current=c;int id=epoch;busy=true;
             State("正在回复","先听你说，再决定下一步。");
             try{
                 var game=target;
-                var msg=await Task.Run(delegate{return brain.Talk(game,s,c.Token);});
+                var started=Stopwatch.StartNew();
+                var ct=c.Token;
+                IProgress<string> partial=new Progress<string>(delegate(string words){
+                    if(id!=epoch || shutting || !busy)return;
+                    string text=words.Replace("\n"," ").Replace("\r","");
+                    tip.Text=text.Length>24?"…"+text.Substring(text.Length-24):text;
+                });
+                var msg=await Task.Run(delegate{return brain.Talk(game,s,ct,partial.Report);});
                 if(id!=epoch || shutting)return;
                 brain.Add("玩家："+s);brain.Add("我回复："+msg);Notice(msg);
                 busy=false;current=null;
-                if(resume)Run(24,false,false);else State("已回复","只聊天时，不会向游戏发送操作。");
+                resumeAfterChat=false;
+                if(resume)Run(24,false,false);else{brain.Release();State("已回复","用时 "+(started.Elapsed.TotalSeconds).ToString("0.0")+" 秒    ·    未操作游戏");}
             }catch(Exception x){if(id==epoch && !shutting){Stop("回复暂停");Notice(x.Message);}}
             finally{c.Dispose();}
         }
         async void Run(int limit,bool pointOnly,bool reveal=true)
         {
             if(shutting||starting)return;
-            Cancel();RefreshGame();if(target==null){Notice("先打开游戏，等画面出现后再试。");return;}
+            Cancel();resumeAfterChat=false;RefreshGame();if(target==null){brain.Release();Notice("先打开游戏，等画面出现后再试。");return;}
             var c=new CancellationTokenSource();current=c;var t=c.Token;var game=target;int id=epoch;
             running=!pointOnly;busy=true;last=null;recent="";countSame=0;
             string end="这段已结束";string line="可以询问理由、给建议或继续玩。";
@@ -244,7 +266,7 @@ namespace DeepDive.Play
                 if(reveal){
                     bool visible=false;
                     try{var r=game.Client();visible=GameWindow.GetAncestor(GameWindow.WindowFromPoint(new Point(r.Left+r.Width/2,r.Top+r.Height/2)),2)==game.Handle;}catch{}
-                    if(!visible){game.Reveal();await Task.Delay(450,t);}
+                    if(!visible){game.Reveal();await Task.Delay(90,t);}
                 }
                 var board=game.Client();
                 if(!pointing){
@@ -267,29 +289,32 @@ namespace DeepDive.Play
                     if(d.Act=="ask"){Notice(d.Say);end="等你决定";break;}
                     if(!o.Input){
                         if(++skips>=3 || limit==1){Notice(d.Say);end="等画面稳定";break;}
-                        await Task.Delay(1050,t);continue;
+                        await Task.Delay(380,t);continue;
                     }
                     if(recent==d.Act && last!=null && o.Print.Difference(last)<.06)countSame++;else countSame=0;
                     if(countSame>=2){Notice("已经试了两次，画面没有明显变化。先停在这里。");end="等你接手";break;}
                     recent=d.Act;last=o.Print;
                     State("准备"+o.Caption,"目标 "+d.X+" , "+d.Y+"    ·    "+o.Width+" × "+o.Height);
-                    await Task.Delay(380,t);
-                    aligning=o.Cups; bool emitted; try{emitted=await Task.Run(delegate{return brain.Execute(o,t,autoCups);});}finally{aligning=false;}
+                    await Task.Delay(AimMarker.TravelMs,t);
+                    bool allowCup=autoCups;
+                    aligning=o.Cups; bool emitted;
+                    try{emitted=await Task.Run(delegate{return brain.Execute(o,t,allowCup);});}
+                    finally{if(id==epoch)aligning=false;}
                     if(id!=epoch || shutting)return;
                     if(!emitted){
                         if(++skips>=3 || limit==1){Notice("游戏画面变了，这一步已取消。");end="画面已变化";break;}
-                        await Task.Delay(600,t);continue;
+                        await Task.Delay(145,t);continue;
                     }
                     skips=0;steps++;Mark(o,true);Notice(d.Say);
                     State("已发出"+o.Caption,"第 "+steps+" 步    ·    "+o.Caption+"    ·    等待游戏响应");
-                    await Task.Delay(d.Scene=="table"?1400:1050,t);
+                    if(i+1<limit)await Task.Run(delegate{brain.Settle(o,t);});
                     if(limit>1 && i==limit-1){end="本段已暂停";line="这一段已到上限，点击继续玩可再来一段。";}
                 }
             }
             catch(OperationCanceledException){return;}
             catch(Exception x){if(id==epoch && !shutting){Notice(x.Message);end="已暂停";line="这一轮不会自动重试。";}}
             finally{
-                if(id==epoch && !shutting){busy=running=false;current=null;aimUntil=DateTime.UtcNow.AddSeconds(15);State(end,line);}
+                if(id==epoch && !shutting){busy=running=aligning=false;current=null;brain.Release();aimUntil=DateTime.UtcNow.AddSeconds(15);State(end,line);}
                 c.Dispose();
             }
         }

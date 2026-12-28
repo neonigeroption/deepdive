@@ -13,12 +13,12 @@ namespace DeepDive.Play
         public Still(Bitmap b, Rectangle r)
         {
             AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
-            StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;
+            StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;Opacity=0.996;
             Bounds=r;BackgroundImage=b;BackgroundImageLayout=ImageLayout.Stretch;
         }
         protected override bool ShowWithoutActivation{get{return true;}}
         protected override CreateParams CreateParams{get{
-            var c=base.CreateParams;c.ExStyle|=0x08000000|0x80;return c;
+            var c=base.CreateParams;c.ExStyle|=0x08000000|0x80|0x20|0x80000;return c;
         }}
     }
     internal static class CupInput
@@ -35,6 +35,7 @@ namespace DeepDive.Play
             if(IsZoomed(game.Handle)||client.Width!=1600||client.Height!=900 || o.Next<0||o.Next>2)
                 throw new InvalidOperationException("选杯需要 1600 × 900 的窗口模式。请通过本程序启动游戏。");
             int x=Px[o.Next],y=466;
+            if((GameWindow.GetAsyncKeyState(1)&0x8000)!=0 || (GameWindow.GetAsyncKeyState(2)&0x8000)!=0)return false;
             Point a,b; GameWindow.RectangleSides old;
             if(!GameWindow.GetCursorPos(out a)||!GetWindowRect(game.Handle,out old))return false;
             var front=GameWindow.GetForegroundWindow();
@@ -52,7 +53,7 @@ namespace DeepDive.Play
                     var now=game.Client();
                     if(now.Size!=client.Size || !GameWindow.GetCursorPos(out b) || b!=a ||
                        now.X+x!=b.X || now.Y+y!=b.Y || GameWindow.GetForegroundWindow()!=front ||
-                       (GameWindow.GetAsyncKeyState(1)&0x8000)!=0)return false;
+                       (GameWindow.GetAsyncKeyState(1)&0x8000)!=0 || (GameWindow.GetAsyncKeyState(2)&0x8000)!=0)return false;
                     game.SendKey(o.Pick.Act,now,token);
                     Thread.Sleep(125);
                     if(!GameWindow.GetCursorPos(out b)||b!=a)
@@ -63,7 +64,8 @@ namespace DeepDive.Play
                 {
                     if(game.Alive()){
                         if(previous==IntPtr.Zero || !SetWindowPos(game.Handle,previous,old.L,old.T,0,0,0x11))
-                            SetWindowPos(game.Handle,IntPtr.Zero,old.L,old.T,0,0,0x11);
+                            SetWindowPos(game.Handle,IntPtr.Zero,old.L,old.T,0,0,0x15);
+                        game.Match(client);
                     }
                     still.Close();
                 }
