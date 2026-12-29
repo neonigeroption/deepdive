@@ -1,4 +1,4 @@
-// overlay/DeepDiveOverlay.exe — the floating bar: build it, then exercise its CLI
+// overlay/DeepDive.exe — the floating bar: build it, then exercise its CLI
 // (--print-config / --version / --smoke). The exe is a winexe built with csc, so it
 // can only run on Windows; everywhere else every test is skipped.
 import assert from "node:assert/strict";
@@ -85,7 +85,7 @@ function rawKeys() {
   return [...new Set(keys)];
 }
 
-test("buildOverlay compiles DeepDiveOverlay.exe", { skip: SKIP }, async (t) => {
+test("buildOverlay compiles DeepDive.exe", { skip: SKIP }, async (t) => {
   if (!existsSync(OVERLAY_BUILD)) return t.skip("overlay/build.mjs is not in the tree yet");
   if (!existsSync(OVERLAY_SOURCE)) return t.skip("overlay/DeepDiveOverlay.cs is not in the tree yet");
   const mod = await import("../overlay/build.mjs");
@@ -96,7 +96,7 @@ test("buildOverlay compiles DeepDiveOverlay.exe", { skip: SKIP }, async (t) => {
   assert.ok(existsSync(exe), `the exe should exist: ${exe}`);
   const size = statSync(exe).size;
   assert.ok(size > 10 * 1024, `the exe is a real binary (>10 KB), got ${size} bytes`);
-  assert.match(exe, /DeepDiveOverlay\.exe$/i);
+  assert.match(exe, /DeepDive\.exe$/i);
 });
 
 test("--print-config writes the resolved config and never the raw API key", { skip: SKIP }, async (t) => {

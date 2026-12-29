@@ -29,4 +29,4 @@ Thumbs.db
 .env
 .env.local
 
-game/bin/GameChecks.exe
+overlay/bin/Checks.exe

@@ -1,117 +1,34 @@
-# DeepDive · DeepSeek 版 Skydive
+# DeepDive
 
-**0.8.0 统一版** · [下载 Windows x64 程序](https://github.com/neonigeroption/deepdive/releases/download/v0.8.0/DeepDive.Game.exe) · [使用说明](game/README.md)
+[English](README.en.md) · [下载 Windows x64 版](https://github.com/neonigeroption/deepdive/releases/download/v0.9.0/DeepDive.exe) · [操作说明](docs/overlay.md)
 
-双击进入游戏搭档。Ctrl+G 在游戏和桌面悬浮条之间切换。聊天支持流式回复。代玩期间复用一个窗口捕获会话，并根据画面变化调整等待时间。桌面悬浮条会发送当前屏幕，游戏模式只发送匹配的游戏画面。使用前请确认 DSH 的 OpenCode Go 凭据和额度。
+一个悬浮条，任何可见的普通应用窗口都可以成为目标。你可以问当前画面是什么意思，请它指给你看，也可以要求它在所选窗口里操作。文字和语音都从这里进入。
 
-给 DeepSeek Harness (DSH) 的 agent 装上**看见屏幕 + 自己的鼠标键盘**：实时看屏、边说边动、随时能停。
+## 快速使用
 
-[English](README.en.md) · [架构](docs/architecture.md) · [Skydive 功能对照](docs/skydive-parity.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
+1. 双击 **DeepDive.exe**。已有 DSH / OpenCode Go 配置时可直接使用。按 **Ctrl+Alt+Space** 唤醒。
+2. 按 **Ctrl+G** 选择目标。仅文字不截图。选窗口时只发送该窗口的客户区。选整个显示器时会发送该显示器画面。
+3. **Ctrl+1 问答**、**Ctrl+2 指引**、**Ctrl+3 操作**。回车发送，Ctrl+N 清空对话，Ctrl+Alt+Q 全局停止。
 
-## 为什么
+AI 使用独立的 Windows 标准箭头。对不接受窗口消息的程序，操作可能无效，目标应用也可能自行改变焦点。程序不会为了选中物体而移动游戏窗口。无需为每个游戏或应用另装助手。
 
-Skydive 是 ChatGPT 桌面端里的电脑操作代理：实时看屏、边说边动、按 **Stop** 立刻停手。
-DeepDive 把同样的能力搬进 DeepSeek Harness —— **功能同构、代码异构**。
+启动后请确认屏幕范围、模型服务和额度。注意敏感内容。下方的 DSH 开发接口是独立的低层工具，授权后能动用真实键鼠。
 
-本仓库全部原创：不包含、不读取、也不依赖 Skydive / `openai-skydive` 的任何代码、协议、接口或命名（`computer.press`、`send_result` 这类一律没有）。
+## 构建
 
-## 前置条件
+~~~powershell
+.\overlay\build.ps1
+.\overlay\build.ps1 -Test
+node bin/deepdive.mjs window
+~~~
 
-| 项 | 要求 |
-| --- | --- |
-| 系统 | Windows 10 / 11（原生 host 只实现了 Windows 这一侧） |
-| Node | >= 20，ESM，零 npm 依赖 |
-| 编译器 | .NET Framework 4.x 的 `csc.exe`（Windows 自带，无需额外 SDK） |
-| DSH | >= 0.2.0-0，并且要有一个可用的 profile（示例用 `desktop`） |
+详见[构建和测试说明](docs/overlay.md)。已有二进制可直接运行，不需要 Node 或本地 SDK。
 
-## 特性
+## 可选的 DeepSeek Harness 插件
 
-- **常驻原生 host** —— 一个 Win32 `BitBlt` 截图 + `SendInput` 键鼠的 C# 小程序，约 26 KB，用系统自带 `csc.exe` 编译，无 SDK、无 NuGet、无 npm 依赖。
-- **`deepdive_look`** —— 截图即所见：一次调用拿到屏幕 JPEG（缩到 `max_width` 内）+ 屏幕/图像尺寸、坐标换算 `scaleX`/`scaleY`、光标位置、前台窗口标题。
-- **`deepdive_act`** —— 批量动作：`move` / `click` / `drag` / `scroll` / `type` / `key` / `wait`，一次最多 64 条，带 `dry_run` 干跑校验。
-- **`deepdive_wait`** —— 等界面变化，省 token：不重新编码 JPEG，只按 96 px 宽采样做像素差分，变化够了就返回。
-- **`deepdive_arm`** —— 双保险：动作前必须 arm，arm 带 TTL（默认 120 s），全局急停键 **Ctrl+Alt+Q** 立即解除。
-- **图像坐标自动换算** —— 模型只读图上的坐标（`unit: "image"`），插件用最近一次 look 的 `screen` + 图像尺寸换回屏幕像素。
-- **`skip_if_unchanged`** —— 增量的截图：画面没变就只回文字摘要，不重复铺图像。
-- **零第三方依赖** —— Node ESM（`node --test` 自带测试），host 只链 Windows 自带的 .NET Framework 程序集。
+### 安装
 
-## Skydive 手感（overlay）
-
-`deepdive overlay` 是 DeepDive 的**人用前端**：一个常驻的桌面小条，用法节奏跟 Skydive 一致。
-
-![DeepDive Overlay 悬浮条](assets/overlay.png)
-
-![语音聆听态：I'm all ears… + 6 根音量柱 + 胶囊底边辉光](assets/voice.png)
-
-![输出卡（✓ 完成: … 与 ×）与展开的「输出」转录卡](assets/transcript.png)
-
-| 你做的 | 它做的 |
-| --- | --- |
-| 按 **Ctrl+Alt+Space**（主热键；微软拼音占着 Ctrl+Space 时用它） | 屏幕顶部中央弹出命令条（560×56 胶囊 + 40 高状态药丸，置顶、无边框、不进任务栏），输入框已聚焦；再按收起。Ctrl+Space 没被占用时也一并注册 |
-| 打字（或按 🎙 说话）后回车 | **立刻开始看图动手**：每步截一张屏 → 模型回 JSON → 按动作清单动手 → 再截一张，循环到 `done:true` |
-| 它干活的时候 | 屏幕上多一支 **Skydive 样式的它自己的鼠标**：210×64 逐像素透明小窗，无尾 `#4D6BFA` 蓝指针 + 白色描边 + 光晕，旁边一枚 `DeepDive` 名牌胶囊；任务开始出现，每个动作点用 0.145 s ease-in-out 滑过去，最后一次动作 3.5 s 后 / 任务结束 1.8 s 后隐去。**普通点击不再移动你的物理鼠标** |
-| 它怎么点 | 优先使用 UI Automation，随后尝试窗口消息。不支持时报告失败，不借用系统鼠标。 |
-| 它按控件办事 | 每步除了截图还收到前台窗口的**控件树摘要**（≤40 行）：于是能按名字点按钮、往输入框填值、把窗口拉到前台、开程序、贴一段文本 |
-| 它干活时再敲一句 | 那句话作为「用户补充」注入**下一步**（`用户补充: …`），不用等它停下 |
-| 按 **Esc** | 一次一层：**聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。全局急停是 **Ctrl+Alt+Q** / **Ctrl+Alt+Esc**（两条并列的别名，停聆听也停任务）；**停止**钮同理 |
-| 你一动鼠标 | 它**暂停**，状态行显示「已暂停（检测到你动了鼠标）」，等你手停 700 ms 再继续（判据是你自己是否在动，不是光标停在哪） |
-| 缩放 / 挪位置 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 0.7–1.6 缩放整个面板；按住背景可拖动，位置与缩放分别记在 `%USERPROFILE%\.deepdive\overlay-pos.txt` / `overlay-scale.txt` |
-| 它说完了 | 状态行变成**输出卡**：`✓ 完成: <它的一句话总结>` + 右侧一枚 **40 圆 `×`**；点 `×` 收起本次输出，点**胶囊主体**展开「`输出`」转录卡（最多 230 高，最近 200 行 `思考:` / `→ 动作结果`），再点收起 |
-
-![DeepDive 自己的鼠标：无尾蓝色指针 + DeepDive 名牌](assets/cursor.png)
-
-```powershell
-node bin/deepdive.mjs overlay                                   # 启动（缺 exe 或源码更新会先编一次，约 1 秒）
-node bin/deepdive.mjs overlay --check                           # 只打印解析后的配置 JSON（API key 打码），不开窗
-node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；另有 --hotkey ctrl+alt+space、--max-width N
-.\overlay\bin\DeepDiveOverlay.exe --voice                        # 启动即进聆听态（--voice 是 exe 自己的 flag）
-```
-
-**overlay 0.6.0 新增**：
-
-- **语音聆听态** —— 点 🎙（或 `--voice`）进入聆听：录入行左边 `I'm all ears…`（17pt semibold）、中间实时识别片段（16pt，满 12 字就只留最新的 11 字）、右边 **6 根音量柱**（3.5 DIP 宽、间距 3、围绕中线 **4–26 DIP** 高：`breath = 0.14 + 0.14·(0.5+0.5·sin(2.2t+0.8i))`、`ripple = 0.5+0.5·sin(6t+1.1i)`、`loud = max(0,(sample−0.12)/0.88)`、`v = min(1, breath + loud·profile[i]·(0.7+0.3·ripple))`、`h = 4 + 22·v`，`profile = 0.55 / 0.85 / 1.0 / 0.92 / 0.72 / 0.5`）；`sample` 来自 `AudioLevelUpdated` 的 0–100 → 0–1，带 **0.12 s 缓出**。胶囊底边有一条主题色**声音辉光**（`min(1, level×15.5/12)`，裁剪在胶囊内）。识别走 `DictationGrammar` + `RecognizeAsync(Multiple)`：`SpeechHypothesized` 更新片段，`SpeechRecognized` 拿最终结果直接提交（任务在跑就按 `用户补充` 排队）；**边听边开工**——片段 ≥2 字且连续 **1.2 s** 没变，就直接当任务提交并退出聆听。
-- **输出卡（状态药丸）+ 转录** —— 40 高药丸本身就是输出卡：阶段符号 **`✦`** 运行 / **`⇥`** 排队 / **`⚠`** 失败 / **`✓`** 完成；运行中文字白 0.45 加一道 96 DIP 白带，每 **1.8 s** 从左扫到右。跑完右侧多一枚 **40 圆 `×`**（点它收起本次输出回到 idle 行）；**点胶囊主体**展开「`输出`」转录卡（面板向下 **+300 DIP**，卡片 ≤**230** 高，顶边与水平中心不动，自动滚到最新）——转录来自循环流水：每步 `思考: <thought≤140>` 加每条 `→ <动作结果≤110>`，保留最近 **200 行**。任务结束后输出卡一直留着，直到点 `×` 或下一次任务开始。
-- **Esc 的层级** —— **聆听中 → 停聆听；任务在跑 → 停任务；输出卡展开 → 收起；否则 → 收起面板**。新增与 Ctrl+Alt+Q 并列的全局急停别名 **Ctrl+Alt+Esc**（两者都先停聆听、再停任务）。
-- **两个信息动作** —— `{"type":"clipboard_get"}`（STA 线程读剪贴板文本，换行折成空格，≤2000 字符 → `clipboard_get: <text>`）与 `{"type":"list_windows"}`（最多 15 个可见顶层窗口标题 → `list_windows: a | b | c`）；这两个动作读回来的信息会以 **`上一步结果: …`**（≤1200 字符）写进**下一步**的说明里（同一轮多个结果用 `；` 串起来）。
-
-**overlay 0.5.0 新增**：
-
-- **Skydive 样式游标伴随窗** —— 210×64 DIP、`UpdateLayeredWindow` 逐像素透明的置顶点击穿透窗（`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`）：自定义无尾蓝色指针（DeepSeek 色 `#4D6BFA`，白边 0.62 α、黑色阴影 + 主题色 glow + 两团柔光）、`DeepDive` 圆角名牌；尖端在窗口 `(9,9)`，按 `(9,9)` 对齐目标点，0.145 s ease-in-out 滑行；最后一次动作 3.5 s、任务结束 1.8 s 后隐藏。
-- **桌面指针** 使用 UI Automation 和窗口消息。0.8.0 取消了悬浮条借用系统鼠标的路径。
-- **Skydive 同款命令条** —— 560×56 胶囊（圆角 28、`#272727` 深玻璃），caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 圆麦克风钮、38 白圆停止钮（中心黑色圆角方块），下方 40 高状态药丸；顶部居中、距工作区顶 24 DIP、可拖动记忆位置，`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放 0.7–1.6 并记忆。
-- **热键** —— 主热键 **Ctrl+Alt+Space**（微软拼音占用 Ctrl+Space），Ctrl+Space 空闲时同时注册；`--hotkey` 覆盖；`Ctrl+N` 清空输入；`Esc` 停任务 / 收起空闲条。
-- **健壮性** —— 动作失败反馈为 `动作 X 失败: …`（不中止），连续 3 步失败才停；`focus_window` 找不到窗口时列出当前可见窗口标题；新增 `--act <file.json>` 用同一套动作执行路径跑动作数组（不调模型、不开窗，逐条打印 `ok:` / `fail:`）。
-
-**0.4.0 起已有**：
-
-- **UI Automation** —— 每步多一段前台窗口的控件树摘要（ControlType / Name / 屏幕矩形，最多 40 行、1600 字符）；新增 5 个动作：`click_text`（按名字/角色找控件再点）、`set_text`（`ValuePattern` 填值，不支持就 Ctrl+A + 逐字输入）、`focus_window`（还原 + 置前）、`launch`（`Process.Start`，失败退 Win+R）、`paste`（STA 线程剪贴板 + Ctrl+V）。
-- **Action speed** —— `DEEPDIVE_ACTION_SPEED=deliberate|balanced|fast`（默认 `balanced`）：动作之间停顿 180 / 80 / 25 ms，click 的 down→up 40 / 15 / 5 ms。
-- **自定义指令** —— `%USERPROFILE%\.deepdive\instructions.md`（UTF-8，≤2000 字符），**每次任务开始时重读**并追加到 system prompt 末尾。
-- **调试** —— `--uia-dump <file>` 只把前台窗口的 UI 摘要写成 JSON（`{"window":…,"lines":[…]}`，不截屏、不调模型）；`--print-config` 的 JSON 里多出 `action_speed` 与 `instructions_path`。
-
-```powershell
-# 只导控件树看它认得出什么，不发一次模型请求
-.\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
-
-# 不开窗、不调模型，用同一套动作路径跑一个动作数组（屏幕像素）
-.\overlay\bin\DeepDiveOverlay.exe --act actions.json
-```
-
-**这就是默认的前端。** 跟 Skydive 的用法一致：按热键唤出、说完就动、随时补一句、随时停、你一动手它就暂停。
-**DSH 工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是给 agent 用的编程接口，overlay 是给人用的那条路。**
-两者共用同一份 DSH 凭据（`opencode-go` 的 `baseURL` + API key）：overlay 直接 `POST {baseURL}/chat/completions`，不经过 DSH 会话。
-
-窗口、热键表、循环协议（模型回的 JSON）、**游标伴随窗与独立指针（0.5.0）**、**语音聆听态 / 输出卡与转录 / Esc 层级 / 信息动作（0.6.0）**、命令条度量、UI Automation、动作速度 / 自定义指令、暂停与急停、配置解析顺序与限制见 [docs/overlay.md](docs/overlay.md)。
-overlay 的代码同样全部是本仓库原创，不含 Skydive 的任何代码（见 [docs/skydive-parity.md](docs/skydive-parity.md)）。
-
-## 游戏搭档
-
-桌面悬浮条和游戏搭档共用单个应用、指针和速度设置。游戏搭档支持《酒鬼女神的酒诡》1.0.0，按 Ctrl+G 切换。游戏通过定向窗口消息操作，自动选杯需要 1600 × 900 的窗口和短暂的后台位置调整。游戏可能自行移动系统鼠标。详见 [操作、配置和限制](game/README.md)。
-
-
-## 快速开始
-
-```powershell
+~~~powershell
 # 1. 编译原生 host（首次启动也会自动编译，约 1 秒）
 node host/build.mjs
 
@@ -121,22 +38,7 @@ node bin/deepdive.mjs doctor
 # 3. 装进 DSH 的 desktop profile
 node bin/deepdive.mjs install --profile desktop
 
-# 4. 桌面小条（Skydive 手感）：启动后按 Ctrl+Alt+Space 唤出，说完它就动手
-node bin/deepdive.mjs overlay
-
-# 5. 重启 DSH，然后在对话里说一句：
-#    "看一下我的屏幕"
-```
-
-`install` 做两件事，和手动执行等价：
-
-```powershell
-dsh plugin --profile desktop add link:E:\path\to\deepdive-dsh
-# 再把 "dsh-deepdive" 加进 $DSH_HOME/profiles/desktop/package.json 的 dsh.profile.bundles 数组
-# （$DSH_HOME 默认 ~/.dsh；`deepdive install` 已把这一步做成幂等的 JSON 追加）
-```
-
-首次启动会编译 C# host：`host/bin/DeepDiveHost.exe` 缺失或比 `host/DeepDiveHost.cs` 旧时，插件会同步调用 `csc.exe` 编译一次（约 1 秒），产物被 git 忽略。
+~~~
 
 ## 工具一览
 
@@ -220,7 +122,6 @@ flowchart LR
 node --test test/                # 全部单测（Windows 上的集成测试会在非 Windows 平台自行跳过）
 node host/build.mjs --force      # 强制重编 host（改了 DeepDiveHost.cs 之后）
 node bin/deepdive.mjs --help     # CLI：overlay / doctor / look / act / wait / arm / disarm / bench / install / version
-node overlay/build.mjs --force   # 强制重编 overlay（改了 DeepDiveOverlay.cs 之后）
 ```
 
 想加工具或加动作类型，看 [CONTRIBUTING.md](CONTRIBUTING.md)；数据通路与协议字段看 [docs/architecture.md](docs/architecture.md)。
@@ -237,21 +138,16 @@ lib/bridge.js               插件 ↔ host 的 NDJSON RPC 客户端
 lib/coords.js               图像 ↔ 屏幕坐标换算（纯函数）
 lib/guard.js                arm / TTL 状态（纯函数）
 lib/pathing.js              定位 host、缺失时触发编译
-bin/deepdive.mjs            独立 CLI（overlay/doctor/look/act/wait/arm/disarm/bench/install）
 host/DeepDiveHost.cs        C# 常驻 host
 host/build.mjs              csc 编译脚本
 host/bin/DeepDiveHost.exe   编译产物（git 忽略）
-overlay/DeepDiveOverlay.cs  C# 桌面小条（Skydive 手感的人用前端）
-overlay/build.mjs           csc 编译脚本（buildOverlay）
 test/*.test.mjs             node --test
-docs/                       架构、overlay 与 Skydive 功能对照
 ```
 
 ## Known limitations
 
 - **Windows only**：native host 依赖 .NET Framework 4.x 的 `csc.exe` 与 Win32 API。
 - **不录屏、不回放**：DeepDive 只做「看一眼 + 动手」，不产出 GIF/MP4，也没有录像回放。
-- **语音是 best-effort**：overlay 的 🎙 用 Windows 自带的 `System.Speech`（zh-CN 优先，否则默认设备语言），没有可用识别器时状态行提示「本机没有可用的语音识别」；0.6.0 起有聆听态 UI（`I'm all ears…` + 6 根音量柱 + 底边辉光），识别片段 ≥2 字稳定 1.2 s 会自动开工，`--voice` 启动即进聆听态。DSH 工具侧（`look`/`act`/`wait`/`arm`）不碰麦克风，说话仍可以交给 DSH 自己的语音输入。
 - **UIA 只看前台窗口**：控件树摘要封顶 40 行 / 1600 字符、最多遍历 400 个 descendant，超了截断（`…（已截断）`）；UIA 读不到就只留一行 `[UI] (不可用: …)`。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
 - 桌面悬浮条通过 UI Automation 和窗口消息操作。无法接收此类操作的程序可能没有响应。
 - **命令条主题固定**：DeepSeek 蓝 `#4D6BFA`，无主题 / 皮肤切换；缩放 0.7–1.6、位置可拖动并记忆。
@@ -259,8 +155,3 @@ docs/                       架构、overlay 与 Skydive 功能对照
 - **图像会被缩到 `max_width` 以内**（默认 1280）：看图按图、动手按 `scaleX`/`scaleY` 换回屏幕像素。
 
 ## 相关链接
-
-- OpenAI Skydive 公开介绍页：[openai.com/index/meet-skydive](https://openai.com/index/meet-skydive/)（仅作背景引用）
-- OpenAI 帮助页：[Using Skydive on Mac and Windows](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)（仅作背景引用）
-
-参数、字段、授权语义全部以 [SPEC.md](SPEC.md) 为准。**本项目与 OpenAI 无任何关联**，Skydive 是 OpenAI 的产品名，这里只在描述里提及。

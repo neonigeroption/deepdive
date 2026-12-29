@@ -1,5 +1,5 @@
 // Build the DeepDive Overlay bar with the .NET Framework compiler that ships with
-// Windows. No SDK, no NuGet, no network: csc.exe + four framework assemblies.
+// Windows. No SDK, no NuGet, no network: csc.exe and Windows SDK metadata.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 export const OVERLAY_SOURCE = join(here, "DeepDiveOverlay.cs");
-export const OVERLAY_EXE = join(here, "bin", "DeepDiveOverlay.exe");
+export const OVERLAY_EXE = join(here, "bin", "DeepDive.exe");
 
 function windir() {
   return process.env.WINDIR || process.env.SystemRoot || "C:\\Windows";
@@ -102,80 +102,24 @@ function findDllDir(dir, file) {
   }
 }
 
-/**
- * Compile DeepDiveOverlay.cs into overlay/bin/DeepDiveOverlay.exe when it is
- * missing or older than its source. Synchronous: the first call pays ~1 s.
- */
+/** A checked-in Windows build can run on machines without the SDK.
+ * A forced source build always goes through the same script as the release. */
 export function buildOverlay({ force = false, quiet = false } = {}) {
-  if (process.platform !== "win32") {
-    throw new Error("DeepDiveOverlay needs Windows (the .NET Framework csc.exe is a Windows component).");
-  }
-  if (
-    !force &&
-    existsSync(OVERLAY_EXE) &&
-    statSync(OVERLAY_EXE).mtimeMs >= statSync(OVERLAY_SOURCE).mtimeMs
-  ) {
-    return OVERLAY_EXE;
-  }
-  const csc = findCsc();
-  if (!csc) {
-    throw new Error(
-      "csc.exe not found — install .NET Framework 4.x (it is part of Windows 10/11) or build with the dotnet SDK.",
-    );
-  }
-  mkdirSync(join(here, "bin"), { recursive: true });
-  const speechDir = findSpeechDir();
-  if (!speechDir) {
-    throw new Error(
-      "System.Speech.dll not found — it ships with .NET Framework 4.x (GAC_MSIL\\System.Speech). " +
-        "Install the Desktop profile of .NET Framework 4.8.",
-    );
-  }
-  const uiaDirs = findUiaDirs();
-  if (!uiaDirs) {
-    throw new Error(
-      "UIAutomationClient.dll / UIAutomationTypes.dll not found — they ship with the .NET Framework 4.x " +
-        "WPF assemblies (Framework64\\v4.0.30319\\WPF or GAC_MSIL).",
-    );
-  }
-  const libArgs = ["/lib:" + speechDir].concat(uiaDirs.map((d) => "/lib:" + d));
-  const args = [
-    "/nologo",
-    "/target:winexe",
-    "/win32icon:" + join(here,"..","assets","DeepDive.ico"),
-    "/optimize+",
-    "/platform:anycpu",
-    "/utf8output",
-    // The source carries Chinese UI strings; tell csc the file is UTF-8 even
-    // when it has no BOM (the default ANSI code page would mangle them).
-    "/codepage:65001",
-    ...libArgs,
-    "/r:System.Windows.Forms.dll",
-    "/r:System.Drawing.dll",
-    "/r:System.Web.Extensions.dll",
-    "/r:System.Speech.dll",
-    "/r:UIAutomationClient.dll",
-    "/r:UIAutomationTypes.dll",
-    // UIA hands out System.Windows.Rect (BoundingRectangle), which lives in WindowsBase.
-    "/r:WindowsBase.dll",
-    "/out:bin\\DeepDiveOverlay.exe",
-    "DeepDiveOverlay.cs",
-  ];
+  if (process.platform !== "win32") throw new Error("DeepDive needs Windows.");
+  const sources = readdirSync(here).filter((file) => file.endsWith(".cs")).map((file) => join(here, file));
+  const build = join(here, "build.ps1");
+  const hasExe = existsSync(OVERLAY_EXE);
+  const sdk = join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Windows Kits", "10", "UnionMetadata");
+  if (!force && hasExe && (!existsSync(sdk) ||
+      [build,...sources].every((file) => statSync(file).mtimeMs <= statSync(OVERLAY_EXE).mtimeMs))) return OVERLAY_EXE;
   try {
-    execFileSync(csc, args, { cwd: here, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+    execFileSync("powershell.exe", ["-NoProfile","-NonInteractive","-File",build],
+      {cwd:here,windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:60000,encoding:"utf8"});
   } catch (error) {
-    // csc reports diagnostics on stdout, not stderr; /utf8output keeps them readable.
-    const text = [error?.stdout, error?.stderr]
-      .map((s) => (s == null ? "" : String(s).trim()))
-      .filter(Boolean)
-      .join("\n");
-    throw new Error("csc failed:\n" + (text || String(error)));
+    throw new Error("DeepDive build failed: " + (error.stderr || error.stdout || error.message));
   }
-  if (!existsSync(OVERLAY_EXE)) throw new Error("csc reported success but produced no exe");
-  if (!quiet) {
-    const kb = Math.round(statSync(OVERLAY_EXE).size / 1024);
-    console.log(`built ${OVERLAY_EXE} (${kb} KB)`);
-  }
+  if (!existsSync(OVERLAY_EXE)) throw new Error("Expected overlay/bin/DeepDive.exe");
+  if (!quiet) console.log("built " + OVERLAY_EXE);
   return OVERLAY_EXE;
 }
 

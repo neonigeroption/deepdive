@@ -1,7 +1,7 @@
 using System;
 using System.Drawing;
 
-namespace DeepDive.Play
+namespace DeepDive
 {
     internal sealed class Fingerprint
     {

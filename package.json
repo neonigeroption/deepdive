@@ -1,7 +1,7 @@
 {
   "name": "dsh-deepdive",
-  "version": "0.8.0",
-  "description": "DeepDive: screen vision and mouse/keyboard control for DeepSeek Harness agents — deepdive_look / deepdive_act / deepdive_wait / deepdive_arm over a native Windows host.",
+  "version": "0.9.0",
+  "description": "DeepDive for Windows — one floating assistant for conversation, visual guidance and window-scoped actions, plus the DeepSeek Harness tools.",
   "type": "module",
   "main": "lib/index.js",
   "exports": {
@@ -23,15 +23,17 @@
     "host/build.mjs",
     "host/bin/DeepDiveHost.exe",
     "assets/DeepDive.ico",
-    "assets/DeepDive-Play.ico",
-    "overlay/",
-    "game/",
     "cordis.patch.yml",
     "scripts/",
     "docs/",
     "README.md",
     "README.en.md",
-    "LICENSE"
+    "LICENSE",
+    "overlay/*.cs",
+    "overlay/build.mjs",
+    "overlay/build.ps1",
+    "overlay/tests/Checks.cs",
+    "overlay/bin/DeepDive.exe"
   ],
   "engines": {
     "node": ">=20",
@@ -40,8 +42,7 @@
   "scripts": {
     "test": "node scripts/test.mjs",
     "overlay": "node overlay/build.mjs",
-    "game:build": "powershell.exe -NoProfile -File game/build.ps1",
-    "game:test": "powershell.exe -NoProfile -File game/build.ps1 -Test"
+    "desktop:test": "powershell.exe -NoProfile -File overlay/build.ps1 -Test"
   },
   "license": "MIT",
   "keywords": [

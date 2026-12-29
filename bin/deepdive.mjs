@@ -4,7 +4,7 @@
 //
 // Every command prints a compact human digest first, then the raw host payload.
 // Exit codes: 0 ok, 1 runtime failure, 2 usage error.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -28,10 +28,10 @@ const USAGE = `DeepDive — 让 agent 看见屏幕、动的了鼠标键盘（Dee
 命令:
   overlay [options]                 悬浮条（Skydive 手感）: Ctrl+Alt+Space 唤出，打字/说话即开工
       --model ID                    模型（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
-      --hotkey KEY                  唤出热键（默认 ctrl+space）
+      --hotkey KEY                  唤出热键（默认 ctrl+alt+space）
       --max-width N                 截图最大宽度（默认 1280）
       --check                       只打印解析后的配置 JSON（API key 打码），不开窗、不调模型
-  game                              游戏搭档（DeepDive.Game，统一版）: 《酒鬼女神的酒诡》专用，窗口内虚拟指针
+  window                            选择任意应用窗口、显示器或纯文字
   doctor                            自检: node 版本、host exe 构建与 hello、屏幕、armed、热键
   look [options]                    截屏并打印摘要（--out 时把 JPEG 落盘）
       --max-width N                 图像最大宽度（像素，默认 1280）
@@ -584,10 +584,10 @@ const OVERLAY_USAGE = `DeepDive Overlay — 屏幕顶部的小条（Skydive 手�
 
 选项:
   --model ID       模型 id（默认 deepseek-v4.1-flash；DEEPDIVE_MODEL 也可设）
-  --hotkey KEY     唤出热键（默认 ctrl+alt+space；Ctrl+Space 也会注册；支持 ctrl/alt/shift/win + a-z 0-9 space f1-f12 enter）
+  --hotkey KEY     唤出热键（默认 ctrl+alt+space；Ctrl+Alt+Space 也会注册；支持 ctrl/alt/shift/win + a-z 0-9 space f1-f12 enter）
   --max-width N    截图最大宽度（像素，默认 1280）
   --voice          启动后直接进入语音聆听态（I'm all ears…）
-  --check          只跑 DeepDiveOverlay.exe --print-config 打印解析后的配置 JSON（key 打码），不开窗、不调模型
+  --check          只跑 DeepDive.exe --print-config 打印解析后的配置 JSON（key 打码），不开窗、不调模型
   --help, -h       这份帮助
 
 启动后:
@@ -610,7 +610,7 @@ async function overlayBuild() {
   return cachedOverlay;
 }
 
-/** Make sure DeepDiveOverlay.exe exists and is up to date; return its path. */
+/** Make sure DeepDive.exe exists and is up to date; return its path. */
 async function resolveOverlayExe() {
   if (process.platform !== "win32") {
     throw new Error("DeepDive Overlay 是 Windows 程序（WinForms + .NET Framework 的 csc.exe）。");
@@ -630,9 +630,9 @@ async function resolveOverlayExe() {
   return String(exe);
 }
 
-/** `ctrl+alt+q` → `Ctrl+Alt+Q`; the default stays `Ctrl+Space`. */
+/** `ctrl+alt+q` → `Ctrl+Alt+Q`; the default stays `Ctrl+Alt+Space`. */
 function hotkeyLabel(raw) {
-  if (!raw) return "Ctrl+Space";
+  if (!raw) return "Ctrl+Alt+Space";
   const named = { ctrl: "Ctrl", alt: "Alt", shift: "Shift", win: "Win", space: "Space", enter: "Enter", esc: "Esc", tab: "Tab" };
   return String(raw)
     .split("+")
@@ -669,7 +669,7 @@ function runToExit(exe, args, timeoutMs = 20000) {
   });
 }
 
-async function cmdOverlay(argv) {
+async function cmdOverlay(argv, windowPicker = false) {
   if (argv.includes("--help") || argv.includes("-h") || argv[0] === "help") {
     process.stdout.write(OVERLAY_USAGE);
     return EXIT_OK;
@@ -686,7 +686,7 @@ async function cmdOverlay(argv) {
     exeArgs.push("--model", String(opts.model));
   }
   if (opts.hotkey !== undefined) {
-    if (!String(opts.hotkey).trim()) throw new UsageError("--hotkey 需要一个热键，例如 ctrl+space");
+    if (!String(opts.hotkey).trim()) throw new UsageError("--hotkey 需要一个热键，例如 ctrl+alt+space");
     exeArgs.push("--hotkey", String(opts.hotkey));
   }
   if (opts["max-width"] !== undefined) {
@@ -694,11 +694,9 @@ async function cmdOverlay(argv) {
   }
   if (opts.voice) exeArgs.push("--voice");
 
-  // Missing or stale exe: buildOverlay() compiles it (and skips when the exe is fresh).
-  const fused = resolve(ROOT, "game", "bin", "DeepDive.Game.exe");
-  const useFusion = !opts.check && existsSync(fused);
-  const exe = useFusion ? fused : await resolveOverlayExe();
-  if (useFusion && !exeArgs.length) exeArgs.push("--overlay");
+  const exe = await resolveOverlayExe();
+  if (windowPicker) exeArgs.push("--window");
+  else if (!exeArgs.length) exeArgs.push("--overlay");
 
   if (opts.check) {
     const temp = join(tmpdir(), `deepdive-overlay-config-${process.pid}-${Date.now()}.json`);
@@ -737,37 +735,14 @@ async function cmdOverlay(argv) {
   return EXIT_OK;
 }
 
-// ---- game companion (the 6.3astra edition, merged in) ----------------------
-
-async function cmdGame(argv) {
+// Compatibility with older command lines. Both names open the same picker.
+async function cmdWindow(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(
-      [
-        "deepdive game — DeepDive 游戏搭档（统一版）",
-        "",
-        "用法:",
-        "  deepdive game",
-        "",
-        "启动 game/bin/DeepDive.Game.exe：《酒鬼女神的酒诡》专用搭子 —— 窗口内虚拟指针、",
-        "与桌面悬浮条共用独立指针和同一进程，Ctrl+G 切换模式。使用",
-        "同一份 DSH opencode-go 凭据（deepseek-v4.1-flash）。",
-        "没有 exe 时先跑 game/build.ps1 编译。",
-      ].join("\n"),
-    );
+    console.log("deepdive window — 在统一的悬浮条中选择窗口。Ctrl+G 重新选择，Ctrl+1/2/3 切换问答、指引和操作。");
     return EXIT_OK;
   }
-  const exe = resolve(ROOT, "game", "bin", "DeepDive.Game.exe");
-  if (argv.length) throw new UsageError("game 不接受位置参数。");
-  if (process.platform !== "win32") throw new Error("游戏搭档需要 Windows。");
-  if (!existsSync(exe)) {
-    execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File", resolve(ROOT, "game", "build.ps1")],
-      { stdio: "pipe", windowsHide: true, timeout: 60000 });
-  }
-  const child = spawn(exe, ["--game"], { detached: true, stdio: "ignore" });
-  await new Promise((done, fail) => { child.once("spawn", done); child.once("error", fail); });
-  child.unref();
-  console.log("DeepDive 游戏搭档已启动（DeepDive.Game.exe）");
-  return EXIT_OK;
+  if (argv.length) throw new UsageError("window 不接收位置参数。");
+  return cmdOverlay([], true);
 }
 
 // ---- entry -----------------------------------------------------------------
@@ -806,8 +781,9 @@ async function main(argv) {
         return await cmdInstall(rest);
       case "overlay":
         return await cmdOverlay(rest);
+      case "window":
       case "game":
-        return await cmdGame(rest);
+        return await cmdWindow(rest);
       default:
         throw new UsageError(`未知命令: ${name}`);
     }

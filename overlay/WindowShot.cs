@@ -9,7 +9,7 @@ using Windows.Graphics.DirectX;
 using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
 
-namespace DeepDive.Play
+namespace DeepDive
 {
     // A reusable HWND-scoped capture. No screen copy and no desktop fallback.
     internal static class WindowShot
@@ -71,8 +71,8 @@ namespace DeepDive.Play
             RECT client;
             Point origin = new Point(0,0);
             if (!GetClientRect(hwnd, out client) || !ClientToScreen(hwnd, ref origin) || IsIconic(hwnd)
-                || client.Right < 320 || client.Bottom < 180)
-                throw new InvalidOperationException("游戏已收起或未就绪，请先恢复窗口。");
+                || client.Right < 60 || client.Bottom < 40)
+                throw new InvalidOperationException("目标已收起或未就绪，请先恢复窗口。");
             return new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
         }
 
@@ -84,10 +84,10 @@ namespace DeepDive.Play
                 Math.Abs(frame.Right-frame.Left-w)>2 || Math.Abs(frame.Bottom-frame.Top-h)>2)
             {
                 if (!GetWindowRect(hwnd, out frame) || Math.Abs(frame.Right-frame.Left-w)>2 || Math.Abs(frame.Bottom-frame.Top-h)>2)
-                    throw new InvalidOperationException("游戏尺寸正在变化，已放弃这一步。");
+                    throw new InvalidOperationException("目标尺寸正在变化，已放弃这一步。");
             }
             var rectangle = new Rectangle(client.X-frame.Left, client.Y-frame.Top, client.Width, client.Height);
-            if (!new Rectangle(0,0,w,h).Contains(rectangle)) throw new InvalidOperationException("游戏区域有变化，请稍后再试。");
+            if (!new Rectangle(0,0,w,h).Contains(rectangle)) throw new InvalidOperationException("目标区域有变化，请稍后再试。");
             return rectangle;
         }
 
@@ -104,7 +104,16 @@ internal static int Created;
             GraphicsCaptureSession session;
             Direct3D11CaptureFrame latest;
             byte[] bytes;
-            long arrival;
+            Bitmap lastImage;
+            Rectangle lastArea;
+            int lastLimit;
+            // WGC emits no frames while a static window is unchanged. A single
+            // copy lives only in this session and is invalidated on any update.
+            Bitmap Save(Bitmap b,Rectangle area,int limit){
+                if(lastImage!=null)lastImage.Dispose();
+                lastArea=area;lastLimit=limit;lastImage=b;
+                return (Bitmap)b.Clone();
+            }
             bool closed, failed;
 
             internal Session(IntPtr window)
@@ -118,7 +127,7 @@ internal static int Created;
                     item=GetItem(hwnd);
                     var size=item.Size;
                     if(size.Width<1 || size.Height<1 || size.Width>8192 || size.Height>8192)
-                        throw new InvalidOperationException("游戏窗口尺寸不合适。");
+                        throw new InvalidOperationException("目标窗口尺寸不合适。");
                     device=CreateDevice();
                     pool=Direct3D11CaptureFramePool.CreateFreeThreaded(device,DirectXPixelFormat.B8G8R8A8UIntNormalized,3,size);
                     session=pool.CreateCaptureSession(item);
@@ -145,7 +154,7 @@ internal static int Created;
                         if(next==null)return;
                         var old=latest;
                         latest=next;
-                        arrival=System.Diagnostics.Stopwatch.GetTimestamp();
+
                         if(old!=null)old.Dispose();
                     }
                     catch { failed=true; }
@@ -160,16 +169,15 @@ internal static int Created;
                     while(true)
                     {
                         token.ThrowIfCancellationRequested();
-                        if(closed || failed)throw new InvalidOperationException("游戏窗口已关闭或捕获已中断。");
+                        if(closed || failed)throw new InvalidOperationException("目标窗口已关闭或捕获已中断。");
                         if(latest!=null)
                         {
                             var frame=latest;latest=null;
-                            if((System.Diagnostics.Stopwatch.GetTimestamp()-arrival)<System.Diagnostics.Stopwatch.Frequency/5)
-                                return frame;
-                            frame.Dispose();
+                            return frame;
                         }
+                        if(lastImage!=null && wait.ElapsedMilliseconds>=48)return null;
                         if(wait.ElapsedMilliseconds>=1800)
-                            throw new InvalidOperationException("游戏没有可用的新画面，请恢复窗口后重试。");
+                            throw new InvalidOperationException("目标没有可用的新画面，请恢复窗口后重试。");
                         Monitor.Wait(frames,24);
                     }
                 }
@@ -179,13 +187,19 @@ internal static int Created;
                 lock(readers)
                 {
                     var initial=Bounds(hwnd);
-                    using(var frame=Fresh(token))
+                    var received=Fresh(token);
+                    if(received==null){
+                        if(initial!=lastArea || lastLimit!=maxWidth)throw new InvalidOperationException("窗口刚刚变化，请重试。");
+                        token.ThrowIfCancellationRequested();
+                        return (Bitmap)lastImage.Clone();
+                    }
+                    using(var frame=received)
                     using(var image=SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface).AsTask(token).GetAwaiter().GetResult())
                     {
                         token.ThrowIfCancellationRequested();
                         int w=image.PixelWidth,h=image.PixelHeight;
                         if(w!=frame.ContentSize.Width || h!=frame.ContentSize.Height || Bounds(hwnd)!=initial)
-                            throw new InvalidOperationException("游戏窗口刚刚移动或缩放，已暂停。");
+                            throw new InvalidOperationException("目标窗口刚刚移动或缩放，已暂停。");
                         var crop=Crop(hwnd,initial,w,h);
                         int length=checked(w*h*4);
                         if(bytes==null || bytes.Length!=length) bytes=new byte[length];
@@ -195,7 +209,7 @@ internal static int Created;
                         {
                             using(var surface=new Bitmap(w,h,w*4,PixelFormat.Format32bppRgb,pin.AddrOfPinnedObject()))
                             {
-                                if(maxWidth<=0 || crop.Width<=maxWidth)return surface.Clone(crop,PixelFormat.Format24bppRgb);
+                                if(maxWidth<=0 || crop.Width<=maxWidth)return Save(surface.Clone(crop,PixelFormat.Format24bppRgb),initial,maxWidth);
                                 int hh=(int)Math.Round((double)maxWidth*crop.Height/crop.Width);
                                 var dst=new Bitmap(maxWidth,hh,PixelFormat.Format24bppRgb);
                                 try
@@ -206,7 +220,7 @@ internal static int Created;
                                         g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
                                         g.DrawImage(surface,new Rectangle(0,0,maxWidth,hh),crop,GraphicsUnit.Pixel);
                                     }
-                                    return dst;
+                                    return Save(dst,initial,maxWidth);
                                 }catch{dst.Dispose();throw;}
                             }
                         }
@@ -229,6 +243,7 @@ internal static int Created;
                     if(session!=null)session.Dispose();
                     if(pool!=null)pool.Dispose();
                     if(device!=null)device.Dispose();
+                    if(lastImage!=null){lastImage.Dispose();lastImage=null;}
                     bytes=null;item=null;
                 }
             }

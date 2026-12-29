@@ -1,24 +1,4 @@
-// DeepDiveOverlay — the "Skydive feel" front end for DeepDive.
-//
-// One always-running Windows bar (no tray icon): press Ctrl+Space, type a request,
-// and the DeepSeek model through the DSH allowance watches the screen (GDI
-// StretchBlt screenshot → JPEG → base64) and drives mouse and keyboard itself.
-// You can queue new instructions while it works; Stop ends the task instantly.
-//
-// Single self-contained file, C# 5 only (csc 4.0.30319): no string interpolation,
-// no ?. , no nameof, no expression-bodied members.
-//
-// Build:
-//   csc /nologo /target:winexe /optimize+ /platform:anycpu /utf8output
-//       /codepage:65001
-//       /lib:<dir with System.Speech.dll>
-//       /lib:%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF
-//       /r:System.Windows.Forms.dll /r:System.Drawing.dll
-//       /r:System.Web.Extensions.dll /r:System.Speech.dll
-//       /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll
-//       /out:bin\DeepDiveOverlay.exe DeepDiveOverlay.cs
-// (overlay/build.mjs wires all of the references and /lib paths up.)
-
+// DeepDive unified floating assistant. Build all sources with overlay/build.ps1.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -443,7 +423,7 @@ namespace DeepDive
     }
 
     // ---- Win32 ------------------------------------------------------------
-    internal sealed class OverlayForm : Form
+    internal sealed partial class OverlayForm : Form
     {
         public const int PHASE_IDLE = 0;
         public const int PHASE_WORKING = 1;
@@ -470,18 +450,18 @@ namespace DeepDive
 
         // Skydive palette (SPEC4): dark glass capsule #272727, placeholder #686868,
         // caption #747474, white text.
-        private static readonly Color ColBg = Color.FromArgb(0x27, 0x27, 0x27);
+        private static readonly Color ColBg = Color.FromArgb(24,28,40);
         private static readonly Color ColText = Color.White;
-        private static readonly Color ColMuted = Color.FromArgb(0x9C, 0x9C, 0x9C);
-        private static readonly Color ColHint = Color.FromArgb(0x68, 0x68, 0x68);
-        private static readonly Color ColCaption = Color.FromArgb(0x74, 0x74, 0x74);
+        private static readonly Color ColMuted = Color.FromArgb(164,177,205);
+        private static readonly Color ColHint = Color.FromArgb(155,165,187);
+        private static readonly Color ColCaption = Color.FromArgb(153,175,220);
         private static readonly Color ColButton = Color.FromArgb(0x27, 0x27, 0x27);
 
         // SPEC4 geometry, DIP (multiplied by dpi/96 * zoom at layout time).
         private const int PANEL_W_DIP = 600;
-        private const int PANEL_H_DIP = 136;
+        private const int PANEL_H_DIP = 182;
         private const int PANEL_GROW_DIP = 300;
-        private const int TRANSCRIPT_CARD_Y_DIP = 130;
+        private const int TRANSCRIPT_CARD_Y_DIP = 176;
         private const int TRANSCRIPT_MAX_H_DIP = 230;
         private const int TRANSCRIPT_MAX_LINES = 200;
         private const int CLOSE_DISC_DIP = 40;
@@ -490,42 +470,13 @@ namespace DeepDive
         private const int CAP_W_DIP = 560;
         private const int CAP_H_DIP = 56;
         private const int STAT_X_DIP = 20;
-        private const int STAT_Y_DIP = 80;
+        private const int STAT_Y_DIP = 126;
         private const int STAT_W_DIP = 560;
         private const int STAT_H_DIP = 40;
         private const int BTN_DIP = 38;
         private const float ZOOM_MIN = 0.7f;
         private const float ZOOM_MAX = 1.6f;
 
-        private const string SystemPrompt = @"你是 DeepDive，一个能看屏幕、并替用户操作 Windows 电脑的助手（和 Skydive 一样的用法）。
-每一步你都会收到一张当前屏幕的截图。请用 JSON 回答，不要输出 JSON 以外的内容：
-{""thought"": ""一句话说明你要做什么"", ""actions"": [ ... ], ""done"": false}
-actions 里每个动作是一个对象，坐标一律是这张截图里的像素坐标（截图尺寸会写在每步说明里）：
-  {""type"":""move"",""x"":1,""y"":2}
-  {""type"":""click"",""x"":1,""y"":2,""button"":""left"",""count"":1}
-  {""type"":""drag"",""from"":{""x"":..,""y"":..},""to"":{""x"":..,""y"":..},""duration_ms"":300}
-  {""type"":""scroll"",""x"":..,""y"":..,""dy"":3,""dx"":0}
-  {""type"":""type"",""text"":""你好""}
-  {""type"":""key"",""keys"":[""ctrl"",""shift"",""s""]}
-  {""type"":""click_text"",""text"":""保存"",""role"":""button"",""index"":0,""count"":1}
-  {""type"":""set_text"",""text"":""文档"",""value"":""要输入的文字""}
-  {""type"":""focus_window"",""title"":""记事本""}
-  {""type"":""launch"",""target"":""notepad""}
-  {""type"":""paste"",""text"":""要粘贴的文字""}
-  {""type"":""clipboard_get""}
-  {""type"":""list_windows""}
-  {""type"":""wait"",""ms"":500}
-一次可以给 0~8 个动作。用 done:true 表示任务完成（最后一轮 actions 可为空）。
-每步说明里会附一段 [UI] 控件清单（当前前台窗口，控件名 + 类型 + 屏幕坐标 @x,y wxh）。
-能用 click_text / set_text / focus_window / launch / paste 就别硬猜坐标；坐标类动作才用截图里量出来的像素。
-set_text 只改 Edit/Document 控件的值；click_text 的 text 是包含匹配（不分大小写），role 可填 button/edit/menuitem/tabitem/hyperlink/checkbox/radio/listitem。
-clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标题，两者的结果会以「上一步结果: …」写进下一步的说明里。
-看不见的、拿不准的就再看一次：actions 为空、done:false 就会继续下一步。
-窗口标题可能是英文（如 Notepad、无标题 - Notepad）也可能带前缀，一律以 [UI] 清单里的名字为准；找不到窗口时错误信息会列出当前可见窗口。
-某个动作失败时不要放弃：错误会以「动作 X 失败: …」附在下一步里，照着提示换正确的标题/控件名/坐标再试。
-用户用中文提问就用中文回答，用英文提问就用英文回答。";
-
-        // ---- Win32 --------------------------------------------------------
         private const uint KEYEVENTF_KEYUP = 0x0002;
         private const uint KEYEVENTF_UNICODE = 0x0004;
 
@@ -727,7 +678,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // GetCursorPos against this to tell whether the user moved the mouse.
         private int _lastSysX;
         private int _lastSysY;
-        private bool _hasLastSys;
+
         // ---- SPEC6: idle pill row / Agent card / tray / --show ------------
         private Font _fontPill;        // 16pt semibold model capsule
         private Font _fontPillSmall;   // 13pt hotkey capsule
@@ -780,7 +731,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.UserPaint, true);
             DoubleBuffered = true;
-            Text = "DeepDive Overlay";
+            Text = "DeepDive";
+            Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Font = PickFont("Microsoft YaHei UI", 9f);
             _dpi = DetectDpi();
             _zoom = LoadZoom();
@@ -847,7 +799,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         {
             _lastSysX = x;
             _lastSysY = y;
-            _hasLastSys = true;
+
         }
 
         // ---- fonts --------------------------------------------------------
@@ -1010,7 +962,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             _hint.ForeColor = ColHint;
             _hint.TextAlign = ContentAlignment.MiddleLeft;
             _hint.Cursor = Cursors.IBeam;
-            _hint.Text = "Tell DeepDive what to do";
+            _hint.Text = Tips[0];
             _hint.Click += OnHintClick;
             Controls.Add(_hint);
             _hint.BringToFront();
@@ -1022,8 +974,10 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
             _stopBtn = new GlyphButton();
             _stopBtn.Kind = GlyphButton.KindStop;
+            _stopBtn.AccessibleName="发送或停止";
             _stopBtn.Click += OnStopClick;
             Controls.Add(_stopBtn);
+            SetupReader();
 
             MouseDown += OnBarMouseDown;
             MouseMove += OnBarMouseMove;
@@ -1069,9 +1023,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 // Fonts are swapped, never disposed: WinForms keeps a cache of the
                 // control's font handle and Font.ToHfont() on a disposed Font
                 // throws ArgumentException. A zoom change only creates three.
-                Font fIn = UiFont(17f, false);
+                Font fIn = UiFont(14f, false);
                 Font fCap = UiFont(11f, true);
-                Font fStat = UiFont(16f, true);
+                Font fStat = UiFont(13f, false);
                 _fontInput = fIn;
                 _fontCaption = fCap;
                 _fontStatus = fStat;
@@ -1079,8 +1033,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 _fontHyp = UiFont(16f, false);
                 _fontCardHead = UiFont(12f, true);
                 _fontCardLine = UiFont(12f, false);
-                _fontPill = UiFont(16f, true);
-                _fontPillSmall = UiFont(13f, false);
+                _fontPill = UiFont(12f, true);
+                _fontPillSmall = UiFont(11f, false);
                 _idlePills = null;
 
                 _input.Font = fIn;
@@ -1088,8 +1042,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 _input.ForeColor = ColText;
                 int capX = S(CAP_X_DIP);
                 int capY = S(CAP_Y_DIP);
-                int inX = capX + S(22);
-                int inW = S(430);
+                int inX = capX + S(60);
+                int inW = S(393);
                 int inY = capY + S(24);
                 int inH = _input.PreferredHeight;
                 _input.SetBounds(inX, inY, inW, inH);
@@ -1104,6 +1058,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
                 // The window is the three pills: capsule + status row (or the
                 // idle pill row, SPEC6), plus the transcript card while expanded.
+                LayoutReader();
                 _shapeKey = null;
                 ApplyRegion();
             }
@@ -1128,6 +1083,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     using (GraphicsPath a = Gfx.RoundRect(
                         new RectangleF(S(CAP_X_DIP), S(CAP_Y_DIP), S(CAP_W_DIP), S(CAP_H_DIP)), S(28)))
                         both.AddPath(a, false);
+                    using(var x=Gfx.RoundRect(TargetRect(),S(19)))both.AddPath(x,false);
+                    using(var y=Gfx.RoundRect(ModeRect(),S(19)))both.AddPath(y,false);
                     if (IdleRowActive())
                     {
                         List<IdlePill> pills = LayoutIdleRow();
@@ -1193,7 +1150,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_fontPill == null || _fontPillSmall == null) return list;
 
             string model = _cfg.Model == null || _cfg.Model.Length == 0 ? "(未配置)" : _cfg.Model;
-            string hot = "\u2318 " + DisplayHotkey(_cfg.Hotkey);
+            string hot = DisplayHotkey(_cfg.Hotkey);
             string modelText = "\u25C8 " + model;
             bool warn = _cfg.ApiKey == null || _cfg.ApiKey.Length == 0 || _cfg.Model == null || _cfg.Model.Length == 0;
 
@@ -1402,15 +1359,17 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_listening) PaintListenRow(g, cap);
             else PaintInputRow(g);
 
+            DrawToolbar(g);
             if (IdleRowActive()) PaintIdleRow(g);
             else PaintStatus(g);
-            if (_expanded) PaintTranscript(g);
+            if (_expanded) PaintHistory(g);
         }
 
         // caption ("新任务" / "给正在跑的任务补充") — the normal input row.
         private void PaintInputRow(Graphics g)
         {
             if (_fontCaption == null) return;
+            if(Icon!=null)g.DrawIcon(Icon,new Rectangle(S(CAP_X_DIP+14),S(CAP_Y_DIP+10),S(36),S(36)));
             using (SolidBrush b = new SolidBrush(ColCaption))
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
@@ -1418,8 +1377,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 sf.Alignment = StringAlignment.Near;
                 sf.LineAlignment = StringAlignment.Near;
                 sf.Trimming = StringTrimming.EllipsisCharacter;
-                RectangleF r = new RectangleF(S(CAP_X_DIP + 22), S(CAP_Y_DIP + 4), S(CAP_W_DIP - 44), S(22));
-                g.DrawString(_busy ? "给正在跑的任务补充" : "新任务", _fontCaption, b, r, sf);
+                RectangleF r = new RectangleF(S(CAP_X_DIP + 60), S(CAP_Y_DIP + 5), S(CAP_W_DIP - 120), S(22));
+                g.DrawString(_busy ? "DeepDive   /   补充指令" : "DeepDive   /   "+Modes[(int)_intent], _fontCaption, b, r, sf);
             }
         }
 
@@ -1650,72 +1609,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // ---- transcript card ------------------------------------------------
-        private void PaintTranscript(Graphics g)
-        {
-            RectangleF card = TranscriptCardRect();
-            using (GraphicsPath p = Gfx.RoundRect(card, S(20)))
-            {
-                using (SolidBrush b = new SolidBrush(ColBg)) g.FillPath(b, p);
-                using (Pen pen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) g.DrawPath(pen, p);
-            }
-
-            float padX = S(18), padTop = S(12);
-            float y = card.Y + padTop;
-            string[] lines;
-            lock (_transcriptLock)
-            {
-                lines = _transcript.ToArray();
-            }
-
-            if (_fontCardHead != null)
-            {
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xB0, 255, 255, 255)))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.LineAlignment = StringAlignment.Near;
-                    sf.Alignment = StringAlignment.Near;
-                    sf.FormatFlags |= StringFormatFlags.NoWrap;
-                    float hh = _fontCardHead.GetHeight(g);
-                    g.DrawString("输出", _fontCardHead, b,
-                        new RectangleF(card.X + padX, y, card.Width - 2f * padX, hh), sf);
-                    y += hh + S(6);
-                }
-            }
-            if (_fontCardLine == null) return;
-
-            float lineH = _fontCardLine.GetHeight(g) + S(4);
-            float bottom = card.Bottom - S(10);
-            float inner = bottom - y;
-            if (inner < lineH) return;
-            int visible = (int)(inner / lineH);
-            if (visible < 1) visible = 1;
-            int start = lines.Length > visible ? lines.Length - visible : 0;
-
-            GraphicsState st = g.Save();
-            try
-            {
-                using (GraphicsPath clip = Gfx.RoundRect(card, S(20)))
-                    g.SetClip(clip, CombineMode.Intersect);
-                using (SolidBrush b = new SolidBrush(Color.FromArgb(0xD8, 255, 255, 255)))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.LineAlignment = StringAlignment.Near;
-                    sf.Alignment = StringAlignment.Near;
-                    sf.FormatFlags |= StringFormatFlags.NoWrap;
-                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                    float ly = y;
-                    for (int i = start; i < lines.Length; i++)
-                    {
-                        g.DrawString(lines[i], _fontCardLine, b,
-                            new RectangleF(card.X + padX, ly, card.Width - 2f * padX, lineH), sf);
-                        ly += lineH;
-                        if (ly > bottom) break;
-                    }
-                }
-            }
-            finally { g.Restore(st); }
-        }
-
         private string PhaseGlyph()
         {
             switch (_phase)
@@ -1743,6 +1636,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // ---- dragging ------------------------------------------------------
         private void OnBarMouseDown(object sender, MouseEventArgs e)
         {
+            if(e.Button==MouseButtons.Left && HitToolbar(e.Location))return;
             if (e.Button != MouseButtons.Left) return;
             // SPEC6 idle row: model capsule opens the Agent card, gear opens the
             // instructions file; the hotkey pill just drags the bar.
@@ -1850,6 +1744,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             _stop = true; InterruptPending();
+            if(_cancel!=null)_cancel.Cancel();
             try { _pollTimer.Stop(); } catch { }
             try { _blinkTimer.Stop(); } catch { }
             try { _animTimer.Stop(); } catch { }
@@ -1877,7 +1772,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             bool ok = RegisterHotKey(Handle, HOTKEY_ID, mods | MOD_NOREPEAT, vk);
             int err = Marshal.GetLastWin32Error();
             bool ok2 = false;
-            if (!(vk == 0x20 && mods == MOD_CONTROL))
+            if (EnvFlag("DEEPDIVE_LEGACY_CTRL_SPACE") && !(vk == 0x20 && mods == MOD_CONTROL))
             {
                 ok2 = RegisterHotKey(Handle, HOTKEY_ID2, MOD_CONTROL | MOD_NOREPEAT, 0x20);
             }
@@ -1947,39 +1842,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             return string.Join("+", outParts.ToArray());
         }
 
-#if FUSION
-        private DeepDive.Play.Companion _player;
-#endif
-        internal void OpenGame()
-        {
-            if (_busy || _listening) { SetStatusTimed("先停止当前任务或语音，再切换到游戏。", 2600); return; }
-            try
-            {
-#if FUSION
-                if (_player == null || _player.IsDisposed)
-                    _player = new DeepDive.Play.Companion(ShowBar);
-                HideBar();
-                CursorCompanion.HideNow();
-                _player.Show();
-                _player.WindowState = FormWindowState.Normal;
-                _player.Activate();
-#else
-                string dir = AppDomain.CurrentDomain.BaseDirectory;
-                string exe = Path.Combine(dir, "DeepDive.Game.exe");
-                if (!File.Exists(exe)) exe = Path.GetFullPath(Path.Combine(dir, "..", "..", "game", "bin", "DeepDive.Game.exe"));
-                if (!File.Exists(exe)) throw new FileNotFoundException("请先编译 game/build.ps1");
-                Process.Start(new ProcessStartInfo(exe, "--game") { UseShellExecute=false });
-                HideBar();
-#endif
-            }
-            catch (Exception ex) { ShowBar(); SetStatusTimed("游戏搭档启动失败：" + ex.Message, 5000); }
-        }
         public void ShowBar()
         {
-#if FUSION
-            if (_player != null && !_player.IsDisposed && _player.Visible)
-                _player.ReturnToBar();
-#endif
+            BindForeground();
             ApplyLayout();
             Point loc = Location;
             if (loc.X <= -3000 || loc.Y <= -3000) PlaceTopCenter();
@@ -2117,6 +1982,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             }
         }
 
+        internal bool ShowStop { get { return _busy || _listening; } }
         private void OnPollTick(object sender, EventArgs e)
         {
             try
@@ -2162,7 +2028,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // Ctrl+N clears the input (a fresh task). Ctrl+= / Ctrl+- / Ctrl+0 zoom.
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (keyData == (Keys.Control | Keys.G)) { OpenGame(); return true; }
+            if (keyData == (Keys.Control | Keys.G)) { SelectScope(); return true; }
+            if (keyData == (Keys.Control | Keys.N)) { ClearDialogue(); _input.Clear(); return true; }
+            for(int i=0;i<3;i++)if(keyData==(Keys.Control | (Keys)((int)Keys.D1+i))){SwitchIntent((Intent)i);return true;}
             Keys k = keyData & Keys.KeyCode;
             bool ctrl = (keyData & Keys.Control) == Keys.Control;
             if (k == Keys.Enter)
@@ -2210,7 +2078,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private void OnStopClick(object sender, EventArgs e)
         {
             if (_listening) { StopListening(); return; }
-            StopTask();
+            if(_busy)StopTask();else Submit();
         }
 
         private void OnMicClick(object sender, EventArgs e)
@@ -2243,7 +2111,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (IsDisposed) return;
             try
             {
-                if (_expanded) Invalidate();
+                if (_expanded) {RefreshReader();Invalidate();}
                 else InvalidateStatus();
             }
             catch { }
@@ -2263,7 +2131,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             int top = Top;
             _expanded = expanded;
             ApplyLayout();
-            Location = new Point(Location.X, top);
+            Location = ClampToScreen(new Point(Location.X, top));
             Invalidate();
         }
 
@@ -2409,9 +2277,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         // Tray "退出": stop the task, close the bar, end the process.
         public void ExitApp()
         {
-#if FUSION
-            if (_player != null && !_player.IsDisposed) _player.Close();
-#endif
             try { _stop = true; InterruptPending(); } catch { }
             try { PanicStop(); } catch { }
             try { CloseAgentCard(); } catch { }
@@ -2553,11 +2418,20 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (_showMode) return;
             string text = _input == null || _input.Text == null ? "" : _input.Text.Trim();
             if (text.Length == 0) return;
+            if(text=="/game" || text=="/window" || text=="/new" || text=="/chat"){
+                if(_busy){SetStatus("请先停止当前操作");return;}
+                _input.Clear();
+                if(text=="/new")ClearDialogue();
+                else if(text=="/chat")SetScope(null,null,true);
+                else SelectScope();
+                return;
+            }
+            if (_busy && (text=="停止"||text=="暂停"||text=="/stop")){_input.Clear();StopTask();return;}
             if (_busy)
             {
                 if (_stop)
                 {
-                    SetStatus("正在停止…");
+                    SetStatus("正在结束上一条指令，请稍后按 Enter。");
                     return;
                 }
                 lock (_queue) { _queue.Enqueue(text); InterruptPending(); }
@@ -2566,19 +2440,22 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 return;
             }
             _input.Text = "";
-            if (text.Equals("/game",StringComparison.OrdinalIgnoreCase) || text == "游戏搭档") { OpenGame(); return; }
+            if((_intent!=Intent.Ask)&&_window==null&&_monitor==null){
+                _input.Text=text;_input.SelectionStart=text.Length;SelectScope();return;
+            }
             StartTask(text);
         }
 
         private void StartTask(string task)
         {
             _stop = false;
-            _busy = true;
+            _cancel=new CancellationTokenSource();
+            _partial="";
+            _busy = true;_stopBtn.Invalidate();
             lock (_queue) { _queue.Clear(); }
-            // a new task always starts with a clean, collapsed output card
-            lock (_transcriptLock) { _transcript.Clear(); }
             _hasOutput = false;
-            SetExpanded(false);
+            AddTranscript("你   "+task);
+            if(_intent==Intent.Act)SetExpanded(false);
             SetPhase(PHASE_WORKING);
             SetStatus("开始: " + Trunc(task, 80));
             Thread t = new Thread(delegate() { AgentLoop(task); });
@@ -2591,6 +2468,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         {
             if (!_busy) return;
             _stop = true; InterruptPending();
+            if(_cancel!=null)_cancel.Cancel();
+            CursorCompanion.HideNow();
             SetStatus("已停止");
             SetPhase(PHASE_IDLE);
         }
@@ -2820,265 +2699,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // ---- the agent loop ------------------------------------------------
-        private void AgentLoop(string task)
-        {
-            List<object> messages = new List<object>();
-            string note = null;
-            string infoNote = null;
-            int step = 0;
-            int errStreak = 0;
-            int endPhase = PHASE_IDLE;
-            try
-            {
-                Point start = CursorPos();
-                SyncSysCursor(start.X, start.Y);
-                _agentX = start.X;
-                _agentY = start.Y;
-                try { CursorShow(_agentX, _agentY); } catch { }
-                string sys = SystemPrompt;
-                string instr = ConfigResolver.ReadInstructions(_cfg.InstructionsPath);
-                if (instr.Length > 0) sys = sys + "\n\n用户的自定义指令：\n" + instr;
-                messages.Add(TextMessage("system", sys));
-
-                while (!_stop)
-                {
-                    if (step >= MAX_STEPS)
-                    {
-                        SetStatus("达到步数上限 (" + MAX_STEPS + ")");
-                        endPhase = PHASE_IDLE;
-                        break;
-                    }
-
-                    CheckPause();
-                    if (_stop) break;
-
-                    step++;
-                    SetPhase(PHASE_WORKING);
-
-                    Point cur = CursorPos();
-                    Screen scr = Screen.FromPoint(cur);
-                    Rectangle rect = scr.Bounds;
-                    rect.Intersect(SystemInformation.VirtualScreen);
-                    if (rect.Width < 8 || rect.Height < 8) throw new Exception("屏幕尺寸异常");
-
-                    int iw = _cfg.MaxWidth < rect.Width ? _cfg.MaxWidth : rect.Width;
-                    if (iw < 1) iw = 1;
-                    int ih = Math.Max(1, (int)Math.Round((double)rect.Height * iw / rect.Width));
-
-                    var controls=StartControlDigest();
-                    byte[] jpeg;
-                    using (Bitmap shot = CaptureScaled(rect, iw, ih))
-                    {
-                        jpeg = EncodeJpeg(shot, 80);
-                    }
-                    string b64 = Convert.ToBase64String(jpeg);
-
-                    // Only the newest screenshot stays in the conversation.
-                    StripImages(messages);
-
-                    StringBuilder h = new StringBuilder();
-                    if (step == 1) h.Append("用户任务: ").Append(task).Append('\n');
-                    h.Append("第 ").Append(step).Append(" 步 · 截图 ").Append(iw).Append('×').Append(ih)
-                     .Append("，对应屏幕 ").Append(rect.Width).Append('×').Append(rect.Height)
-                     .Append("（比例 ")
-                     .Append(((double)rect.Width / iw).ToString("0.##", CultureInfo.InvariantCulture))
-                     .Append("）");
-                    string uiText = null;
-                    if(controls!=null && controls.Wait(85))uiText=controls.Result;
-                    if(_stop)break;
-                    int revision;
-                    if (uiText != null && uiText.Length > 0) h.Append('\n').Append(uiText);
-                    lock (_queue)
-                    {
-                        revision=Volatile.Read(ref _revision);
-                        while (_queue.Count > 0) h.Append("\n用户补充: ").Append(_queue.Dequeue());
-                    }
-                    if (note != null)
-                    {
-                        h.Append('\n').Append(note);
-                        note = null;
-                    }
-                    if (infoNote != null)
-                    {
-                        h.Append("\n上一步结果: ").Append(Trunc(infoNote, 1200));
-                        infoNote = null;
-                    }
-
-                    messages.Add(ContentMessage("user", h.ToString(), b64));
-                    PruneMessages(messages);
-
-                    SetStatus("思考中… 第 " + step + " 步");
-                    string content;
-                    try
-                    {
-                        content = Chat(messages, delegate(string t){
-                            if(!Superseded(revision))SetStatus("思考: "+Trunc(t,110));
-                        },revision);
-                    }
-                    catch(Exception) { if(!Superseded(revision))throw; continue; }
-                    finally { Interlocked.Exchange(ref _inflight,null); }
-                    if (Superseded(revision)) continue;
-                    _actionRevision=revision;
-
-                    string block = ExtractJsonObject(content);
-                    Dictionary<string, object> reply = null;
-                    if (block != null)
-                    {
-                        try { reply = _json.Deserialize<Dictionary<string, object>>(block); }
-                        catch { reply = null; }
-                    }
-                    if (reply == null)
-                    {
-                        messages.Add(TextMessage("assistant", Trunc(content == null ? "" : content, 2000)));
-                        SetStatus("回复无法解析: " + Trunc(content == null ? "(空)" : content, 110));
-                        note = "请用 JSON 回答（只输出一个 {\"thought\":…,\"actions\":[…],\"done\":false}）。";
-                        SleepInterruptible(200);
-                        continue;
-                    }
-
-                    messages.Add(TextMessage("assistant", block));
-
-                    string thought = Str(reply, "thought");
-                    bool done = BoolOf(reply, "done");
-                    List<object> actions = ListOf(reply, "actions");
-                    AddTranscript("思考: " + Trunc(thought, 140));
-
-                    string last = "";
-                    int count = 0;
-                    StringBuilder failed = new StringBuilder();
-                    StringBuilder infoNotes = new StringBuilder();
-                    if (actions != null)
-                    {
-                        for (int i = 0; i < actions.Count; i++)
-                        {
-                            if (_stop) break;
-                            if (Superseded(revision) || count >= MAX_ACTIONS) break;
-                            Dictionary<string, object> act = actions[i] as Dictionary<string, object>;
-                            if (act == null) continue;
-                            count++;
-                            CheckPause();
-                            if (Superseded(revision)) break;
-                            SetPhase(PHASE_WORKING);
-                            string actionType = Str(act, "type").ToLowerInvariant();
-                            try
-                            {
-                                last = ExecuteAction(act, rect, iw, ih);
-                                AddTranscript("→ " + Trunc(last, 110));
-                                // Info actions (clipboard_get / list_windows) feed
-                                // their result back into the next user message.
-                                if (IsInfoAction(actionType))
-                                {
-                                    if (infoNotes.Length > 0) infoNotes.Append("；");
-                                    infoNotes.Append(last);
-                                }
-                            }
-                            catch (Exception aex)
-                            {
-                                last = "动作 " + Str(act, "type") + " 失败: " + Trunc(aex.Message, 160);
-                                AddTranscript("→ " + Trunc(last, 110));
-                                if (failed.Length > 0) failed.Append("；");
-                                failed.Append(last);
-                            }
-                            SetStatus(StatusLine(thought, step, last));
-                        }
-                    }
-                    if(Superseded(revision)){
-                        note="用户已更新指令，上一批动作已中断，请以最新画面为准。";
-                        continue;
-                    }
-                    if (infoNotes.Length > 0) infoNote = infoNotes.ToString();
-                    if (_stop) break;
-
-                    if (failed.Length > 0)
-                    {
-                        errStreak++;
-                        note = "上一步有动作失败: " + Trunc(failed.ToString(), 400) +
-                            "。请根据 [UI] 清单 / 候选名单换一种做法（正确的窗口标题、控件名或坐标），不要重复同样的失败动作。";
-                        if (errStreak >= 3)
-                        {
-                            SetStatus("连续 " + errStreak + " 步动作失败: " + Trunc(failed.ToString(), 110));
-                            endPhase = PHASE_ERROR;
-                            break;
-                        }
-                    }
-                    else
-                    {
-                        errStreak = 0;
-                    }
-
-                    if (last.Length == 0) last = done ? "（完成）" : "（继续观察）";
-                    SetStatus(StatusLine(thought, step, last));
-
-                    if (done)
-                    {
-                        SetStatus("完成: " + Trunc(thought, 110));
-                        endPhase = PHASE_DONE;
-                        break;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                SetStatus("出错了: " + Trunc(ex.Message, 160));
-                endPhase = PHASE_ERROR;
-            }
-            finally
-            {
-                try { CursorHide(); } catch { }
-                _busy = false;
-                // the output card stays until × or the next task
-                _hasOutput = true;
-                SetPhase(_stop ? PHASE_IDLE : endPhase);
-            }
-        }
-
-        private static string StatusLine(string thought, int step, string lastAction)
-        {
-            string s = "思考: " + Trunc(thought, 110) + " · 第 " + step + " 步";
-            if (lastAction != null && lastAction.Length > 0) s += " · " + lastAction;
-            return s;
-        }
-
-        // Pause while the *user* is moving the mouse. The agent's pointer is its
-        // own now, so the system cursor only moves when the user moves it (or
-        // while the task is running).
-        private bool CheckPause()
-        {
-            Point p = CursorPos();
-            if (!_hasLastSys)
-            {
-                SyncSysCursor(p.X, p.Y);
-                return false;
-            }
-            int dx = Math.Abs(p.X - _lastSysX);
-            int dy = Math.Abs(p.Y - _lastSysY);
-            SyncSysCursor(p.X, p.Y);
-            if (dx <= 4 && dy <= 4) return false;
-
-            SetPhase(PHASE_PAUSED);
-            SetStatus("已暂停（检测到你动了鼠标）");
-            int lx = p.X, ly = p.Y;
-            Stopwatch still = Stopwatch.StartNew();
-            while (!_stop)
-            {
-                Thread.Sleep(50);
-                Point q = CursorPos();
-                if (Math.Abs(q.X - lx) > 4 || Math.Abs(q.Y - ly) > 4)
-                {
-                    lx = q.X; ly = q.Y;
-                    still.Restart();
-                }
-                else if (still.ElapsedMilliseconds >= PAUSE_SETTLE_MS)
-                {
-                    break;
-                }
-            }
-            SyncSysCursor(lx, ly);
-            if (!_stop) SetPhase(PHASE_WORKING);
-            return true;
-        }
-
-        // ---- conversation helpers -----------------------------------------
         private static Dictionary<string, object> TextMessage(string role, string text)
         {
             Dictionary<string, object> m = new Dictionary<string, object>();
@@ -3212,7 +2832,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             string url = _cfg.BaseUrl.TrimEnd('/') + "/chat/completions";
             HttpWebResponse resp = null;
             Exception lastError = null;
-            for (int attempt = 0; attempt < 3 && resp == null; attempt++)
+            for (int attempt = 0; attempt < 2 && resp == null; attempt++)
             {
                 if(Superseded(revision))throw new OperationCanceledException();
                 if(attempt>0)for(int i=0;i<10 && !Superseded(revision);i++)Thread.Sleep(25);
@@ -3305,7 +2925,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                                 if ((now - lastPartial).TotalMilliseconds >= 120)
                                 {
                                     lastPartial = now;
-                                    string shown = content.Length > 0 ? content.ToString() : reasoningBuf.ToString();
+                                    string shown = content.ToString();
                                     if (shown.Length > 0) partial(shown);
                                 }
                             }
@@ -3319,7 +2939,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (!sawSse) return ParseCompletion(rawText.ToString(), partial);
 
             string outText = content.ToString();
-            if (outText.Trim().Length == 0) outText = reasoningBuf.ToString();
+
             return outText;
         }
 
@@ -4301,6 +3921,17 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             float d = Math.Min(w, h);
             RectangleF circle = new RectangleF((w - d) / 2f, (h - d) / 2f, d, d);
 
+            var host=Parent as OverlayForm;
+            if(Kind==KindStop && host!=null && !host.ShowStop)
+            {
+                using(var b=new SolidBrush(_hover?Color.FromArgb(96,138,255):Color.FromArgb(65,103,255)))g.FillEllipse(b,circle);
+                using(var pen=new Pen(Color.White,d*.068f)){
+                    pen.StartCap=pen.EndCap=LineCap.Round;pen.LineJoin=LineJoin.Round;
+                    g.DrawLine(pen,w*.5f,h*.72f,w*.5f,h*.29f);
+                    g.DrawLines(pen,new PointF[]{new PointF(w*.31f,h*.47f),new PointF(w*.5f,h*.275f),new PointF(w*.69f,h*.47f)});
+                }
+                return;
+            }
             if (Kind == KindMic)
             {
                 int a = _down ? 96 : (_hover ? 76 : 42);
@@ -4339,13 +3970,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
     }
 
-    // ---- cursor companion controller ----------------------------------------
-    // A 210x64 DIP, click-through, always-on-top window with per-pixel alpha
-    // (UpdateLayeredWindow + a 32bpp ARGB bitmap drawn with GDI+): the tinted
-    // tail-less pointer, its aura / shadow / glow, and the "DeepDive" name tag.
-    // It runs on its own STA thread; a 15 ms timer on that thread reads the
-    // shared state below, eases the pointer (a short interval ease-in-out) and hides it
-    // when the idle timer runs out.
+    // The virtual pointer follows the Windows arrow theme and uses its own
+    // non-activating layered window. No global cursor state is changed.
     internal static class CursorCompanion
     {
         public static readonly object Sync = new object();
@@ -4470,10 +4096,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
     // ---- the companion window (per-pixel alpha) ------------------------------
     internal sealed class CursorWindow : Form
     {
-        public const float W_DIP = 210f;
-        public const float H_DIP = 64f;
-        public const float TIP_DIP = 9f;
-
+        private Point _hotspot;
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_LAYERED = 0x00080000;
@@ -4527,7 +4150,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private IntPtr _hBmp = IntPtr.Zero;
         private IntPtr _oldBmp = IntPtr.Zero;
         private System.Windows.Forms.Timer _timer;
-        private float _scale = 1f;
+
         private int _pxW = 1;
         private int _pxH = 1;
         private bool _shown;
@@ -4567,15 +4190,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try
-            {
-                int dpi = 96;
-                try { dpi = GetDpiForWindow(Handle); }
-                catch { dpi = 96; }
-                if (dpi <= 0) dpi = 96;
-                _scale = dpi / 96f;
-            }
-            catch { _scale = 1f; }
             BuildSurface();
             _timer = new System.Windows.Forms.Timer();
             _timer.Interval = 15;
@@ -4604,29 +4218,36 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             _oldBmp = IntPtr.Zero;
         }
 
+        internal static Bitmap NativeArrow(out Point hot)
+        {
+            // Cursor.Draw uses a Win32 mask on older themes. Combine a dark and
+            // a light pass so those themes also retain a transparent surround.
+            var cursor=Cursors.Arrow;
+            hot=cursor.HotSpot;
+            var size=cursor.Size;
+            var bounds=new Rectangle(Point.Empty,size);
+            using(var black=new Bitmap(size.Width,size.Height,PixelFormat.Format24bppRgb))
+            using(var white=new Bitmap(size.Width,size.Height,PixelFormat.Format24bppRgb))
+            {
+                using(var g=Graphics.FromImage(black)){g.Clear(Color.Black);cursor.Draw(g,bounds);}
+                using(var g=Graphics.FromImage(white)){g.Clear(Color.White);cursor.Draw(g,bounds);}
+                var output=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppArgb);
+                for(int y=0;y<size.Height;y++)
+                for(int x=0;x<size.Width;x++){
+                    var dark=black.GetPixel(x,y);var light=white.GetPixel(x,y);
+                    int a=Math.Min(255,255-(light.G-dark.G));
+                    if(a<=0)continue;
+                    output.SetPixel(x,y,Color.FromArgb(a,Math.Min(255,255*dark.R/a),Math.Min(255,255*dark.G/a),Math.Min(255,255*dark.B/a)));
+                }
+                return output;
+            }
+        }
         private void BuildSurface()
         {
-            float s = _scale;
-            int w = (int)Math.Round(W_DIP * s);
-            int h = (int)Math.Round(H_DIP * s);
-            if (w < 8) w = 8;
-            if (h < 8) h = 8;
-            _pxW = w;
-            _pxH = h;
             IntPtr hbmp;
-            using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
-            {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.Clear(Color.Transparent);
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                    try { PaintCompanion(g, s); }
-                    catch (Exception ex) { Diag.Log("cursor-paint", ex); }
-                }
-                hbmp = bmp.GetHbitmap(Color.FromArgb(0));
+            using(var bmp=NativeArrow(out _hotspot)){
+                _pxW=bmp.Width;_pxH=bmp.Height;
+                hbmp=bmp.GetHbitmap(Color.Transparent);
             }
             IntPtr screen = GetDC(IntPtr.Zero);
             IntPtr mem = CreateCompatibleDC(screen);
@@ -4707,13 +4328,13 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // Push the cached 32bpp surface at the screen position whose pointer tip
-        // is (tipX, tipY): window top-left = tip - (9,9) DIP * dpi.
+        // is (tipX, tipY), offset by the native hotspot.
         private void Push(int tipX, int tipY)
         {
             if (_memDc == IntPtr.Zero) return;
             POINT dst;
-            dst.X = (int)Math.Round(tipX - TIP_DIP * _scale);
-            dst.Y = (int)Math.Round(tipY - TIP_DIP * _scale);
+            dst.X = tipX - _hotspot.X;
+            dst.Y = tipY - _hotspot.Y;
             SIZE size;
             size.CX = _pxW;
             size.CY = _pxH;
@@ -4735,165 +4356,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // ---- painting (DIP * scale, GDI+) ----------------------------------
-        private static void PaintCompanion(Graphics g, float s)
-        {
-            Color tint = Tint.Active.Value;
-
-            // two soft aura ellipses under the pointer (42x34 @ (-4,8), 26x20 @ (4,13))
-            DrawAura(g, (6f - 4f) * s, (6f + 8f) * s, 42f * s, 34f * s, tint, 0.34f);
-            DrawAura(g, (6f + 4f) * s, (6f + 13f) * s, 26f * s, 20f * s, tint, 0.68f);
-
-            using (GraphicsPath path = PointerPath(s))
-            {
-                // black shadow (r2.5, y1.5) and tint glow (r8, y4)
-                DrawHalo(g, path, 0f, 1.5f * s, 2.5f * s, Color.Black, 0.45f);
-                DrawHalo(g, path, 0f, 4f * s, 8f * s, tint, 0.55f);
-
-                RectangleF b = path.GetBounds();
-                Color top = tint;
-                Color bottom = Gfx.Scale(tint, 0.90f);
-                using (LinearGradientBrush lb = new LinearGradientBrush(
-                    new PointF(b.Left, b.Top - 1f), new PointF(b.Left, b.Bottom + 1f), top, bottom))
-                {
-                    g.FillPath(lb, path);
-                }
-                using (Pen pen = new Pen(Color.FromArgb((int)Math.Round(255 * 0.62), Color.White), 0.75f * s))
-                {
-                    pen.LineJoin = LineJoin.Round;
-                    g.DrawPath(pen, path);
-                }
-            }
-
-            DrawNameTag(g, s, tint);
-        }
-
-        // Tail-less teardrop pointer: tip at (9,9), a 10 DIP radius body whose
-        // two tangent lines meet the tip, spanning roughly 22 x 23 DIP.
-        private static GraphicsPath PointerPath(float s)
-        {
-            float tx = 9f, ty = 9f;
-            float cx = 20.5f, cy = 21.5f, r = 10f;
-            float dx = cx - tx, dy = cy - ty;
-            double d = Math.Sqrt(dx * dx + dy * dy);
-            double a = Math.Asin(r / d);
-            double baseAng = Math.Atan2(dy, dx);
-            double a1 = baseAng + a;
-            double a2 = baseAng - a;
-            float p1x = (float)(cx + r * Math.Cos(a1));
-            float p1y = (float)(cy + r * Math.Sin(a1));
-            float p2x = (float)(cx + r * Math.Cos(a2));
-            float p2y = (float)(cy + r * Math.Sin(a2));
-            float deg1 = (float)(a1 * 180.0 / Math.PI);
-            float sweep = (float)(360.0 - 2.0 * a * 180.0 / Math.PI);
-            GraphicsPath p = new GraphicsPath();
-            p.StartFigure();
-            p.AddLine(tx * s, ty * s, p1x * s, p1y * s);
-            p.AddArc((cx - r) * s, (cy - r) * s, 2f * r * s, 2f * r * s, deg1, sweep);
-            p.AddLine(p2x * s, p2y * s, tx * s, ty * s);
-            p.CloseFigure();
-            return p;
-        }
-
-        private static void DrawAura(Graphics g, float x, float y, float w, float h, Color c, float alpha)
-        {
-            if (w <= 0 || h <= 0) return;
-            using (GraphicsPath gp = new GraphicsPath())
-            {
-                gp.AddEllipse(x, y, w, h);
-                using (PathGradientBrush pgb = new PathGradientBrush(gp))
-                {
-                    pgb.CenterColor = Color.FromArgb((int)Math.Round(255 * alpha), c);
-                    pgb.SurroundColors = new Color[] { Color.FromArgb(0, c) };
-                    pgb.CenterPoint = new PointF(x + w * 0.5f, y + h * 0.5f);
-                    g.FillPath(pgb, gp);
-                }
-            }
-        }
-
-        // Cheap blur: stacked outlines + fills of growing width, outermost first.
-        private static void DrawHalo(Graphics g, GraphicsPath path, float dx, float dy, float blur,
-            Color color, float alpha)
-        {
-            const int steps = 8;
-            using (GraphicsPath p = (GraphicsPath)path.Clone())
-            {
-                if (dx != 0f || dy != 0f)
-                {
-                    using (Matrix m = new Matrix())
-                    {
-                        m.Translate(dx, dy);
-                        p.Transform(m);
-                    }
-                }
-                int a = (int)Math.Round(255 * alpha / steps * 0.9f);
-                if (a < 1) a = 1;
-                for (int i = steps; i >= 1; i--)
-                {
-                    float grow = blur * i / steps;
-                    using (Pen pen = new Pen(Color.FromArgb(a, color), Math.Max(0.5f, grow * 2f)))
-                    {
-                        pen.LineJoin = LineJoin.Round;
-                        g.DrawPath(pen, p);
-                    }
-                    using (SolidBrush b = new SolidBrush(Color.FromArgb(a, color)))
-                        g.FillPath(b, p);
-                }
-            }
-        }
-
-        // Rounded name tag at (24,24): tint fill, white 11pt semibold text,
-        // 8 x 3.5 DIP padding, 0.28 alpha white edge, black shadow r3 y1.5,
-        // never wider than 168 DIP.
-        private static void DrawNameTag(Graphics g, float s, Color tint)
-        {
-            string text = "DeepDive";
-            Font font = null;
-            try { font = new Font(new FontFamily("Segoe UI Semibold"), 11f, FontStyle.Regular); }
-            catch { font = null; }
-            if (font == null)
-            {
-                try { font = new Font(new FontFamily("Segoe UI"), 11f, FontStyle.Bold); }
-                catch { font = null; }
-            }
-            if (font == null) font = new Font(FontFamily.GenericSansSerif, 11f, FontStyle.Bold);
-
-            using (font)
-            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.NoWrap;
-                sf.Alignment = StringAlignment.Near;
-                sf.LineAlignment = StringAlignment.Center;
-                SizeF ts = g.MeasureString(text, font, 10000, sf);
-                float lh = font.GetHeight(g);
-                if (ts.Height > lh) lh = ts.Height;
-                float padX = 8f * s;
-                float padY = 3.5f * s;
-                float w = ts.Width + 2f * padX;
-                float h = lh + 2f * padY;
-                float maxW = 168f * s;
-                if (w > maxW) w = maxW;
-                float x = 24f * s;
-                float y = 24f * s;
-                using (GraphicsPath tag = Gfx.RoundRect(new RectangleF(x, y, w, h), h * 0.5f))
-                {
-                    DrawHalo(g, tag, 0f, 1.5f * s, 3f * s, Color.Black, 0.28f);
-                    using (SolidBrush b = new SolidBrush(tint)) g.FillPath(b, tag);
-                    using (Pen p = new Pen(Color.FromArgb((int)Math.Round(255 * 0.28), Color.White), 0.6f * s))
-                    {
-                        p.LineJoin = LineJoin.Round;
-                        g.DrawPath(p, tag);
-                    }
-                }
-                RectangleF tr = new RectangleF(x + padX, y, w - 2f * padX, h);
-                if (ts.Width > w - 2f * padX)
-                {
-                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                    sf.FormatFlags |= StringFormatFlags.NoClip;
-                }
-                using (SolidBrush tb = new SolidBrush(Color.White))
-                    g.DrawString(text, font, tb, tr, sf);
-            }
-        }
     }
 
     // ---- UI Automation -----------------------------------------------------
@@ -5659,7 +5121,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 ContextMenuStrip menu = new ContextMenuStrip();
                 menu.Items.Add("DeepDive 唤醒 (" + form.HotkeyLabel + ")", null,
                     delegate(object s, EventArgs e) { try { form.ShowBar(); } catch { } });
-                menu.Items.Add("游戏搭档   Ctrl+G", null, delegate { form.OpenGame(); });
+                menu.Items.Add("选择窗口   Ctrl+G", null, delegate { form.ShowBar(); form.SelectScope(); });
                 menu.Items.Add(new ToolStripSeparator());
                 menu.Items.Add("退出", null,
                     delegate(object s, EventArgs e) { try { form.ExitApp(); } catch { } });
@@ -5726,7 +5188,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
     // ---- entry point ------------------------------------------------------
     internal static class Program
     {
-        public const string VERSION = "0.8.0";
+        public const string VERSION = "0.9.0";
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AttachConsole(int dwProcessId);
@@ -5922,9 +5384,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             try { a = SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { a = false; }
             if (!a) { try { SetProcessDPIAware(); } catch { } }
 
-            bool startGame=Array.IndexOf(args,"--game")>=0;
+            bool pickWindow=Array.IndexOf(args,"--game")>=0 || Array.IndexOf(args,"--window")>=0;
             bool openBar=Array.IndexOf(args,"--overlay")>=0;
-            args=Array.FindAll(args,delegate(string v){return v!="--game" && v!="--overlay";});
+            args=Array.FindAll(args,delegate(string v){return v!="--game" && v!="--overlay" && v!="--window";});
             Options opt = ParseArgs(args);
             Config cfg = ConfigResolver.Load(opt);
 
@@ -6021,9 +5483,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 return 0;
             }
             TrayIcon.Install(form);
-#if FUSION
-            DeepDive.Play.Startup.Bind(form);
-#endif
+            Startup.Bind(form);
             bool testTranscript = EnvFlag("DEEPDIVE_TEST_TRANSCRIPT");
             if (opt.Voice)
             {
@@ -6031,7 +5491,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 form.ShowBar();
                 form.EnterListening();
             }
-            else if (startGame) form.Shown+=delegate {form.BeginInvoke((Action)form.OpenGame);};
+            else if(pickWindow){form.ShowBar();form.BeginInvoke((Action)form.SelectScope);}
             else if (opt.Smoke || testTranscript || openBar) form.ShowBar();
             else form.HideAtStartup();
             if (testTranscript) form.SeedTestTranscript();

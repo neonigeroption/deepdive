@@ -1,3 +1,5 @@
+> Historical design notes. For the current application, see [the desktop guide](overlay.md).
+
 # DeepDive ↔ Skydive：功能同构对照
 
 **DeepDive = DeepSeek 版 Skydive。** 目标是把「看见屏幕 + 自己的鼠标键盘」这套能力搬进 DeepSeek Harness，**功能同构、代码异构**。
@@ -28,7 +30,7 @@ Skydive 是 **OpenAI 的产品名**，本项目只在描述里提及，不拿它
 | **权限与授权** | 依赖**操作系统的授权**：Mac 需要「屏幕录制」与「辅助功能」两项权限（系统设置里逐项开关）；Windows 在 ChatGPT 里按设置提示走。数据侧声明不留存、不训练视频与音频数据 | 依赖**本机安装授权**：`dsh plugin add link:<路径>` 把插件放进 profile；再叠加一层运行期授权（arm）。没有操作系统级权限弹窗，也没有账号/席位门槛。所有数据留在本机，host 不出网 |
 | **自定义指令** | 设置里有 **Custom instructions**（例如「用 Apple Mail 处理邮件」）；可改键盘快捷键、动作速度（Deliberate / Balanced / Fast）、模型速度 | 两条路：**工具侧**是一段 `systemPrompt` 引导段（`plugin:deepdive`，order 300）约束行为：先 look 再说话、只用最近一次 look 的 image 坐标、动前先 arm、做完 wait 再 look、拿不准再看一眼；**overlay** 读 `%USERPROFILE%\.deepdive\instructions.md`（UTF-8，≤2000 字符，**每次任务开始时重读**）并追加到 system prompt 末尾。快捷键是 `--hotkey`，动作速度是 `DEEPDIVE_ACTION_SPEED`（见下一行） |
 | **动作速度** | Skydive 设置里的 **Action speed**：Deliberate / **Balanced**（默认）/ Fast，控制点击与打字快慢；与 **Model speed** 互不影响 | overlay 的环境变量 `DEEPDIVE_ACTION_SPEED`：`deliberate` / `balanced`（默认）/ `fast` → 动作之间停顿 180 / 80 / 25 ms，click 的 down→up 40 / 15 / 5 ms。模型速度不在 DeepDive 这边（overlay 用 `--model`，工具侧用 DSH 会话的模型） |
-| **运行位置** | ChatGPT 桌面端内置（Mac / Windows，侧边栏进入；Mac 需要 macOS 26 及以上），是否可用取决于套餐/席位与地区 | DSH 进程内的 Node ESM 插件（`lib/`）+ 一个本机 C# host 子进程（`host/DeepDiveHost.exe`）。**Windows only**，不需要 ChatGPT，host 也不出网；**overlay** 是另一个独立的 WinForms 进程（`DeepDiveOverlay.exe`），直连模型 API（见 overlay 一行） |
+| **运行位置** | ChatGPT 桌面端内置（Mac / Windows，侧边栏进入；Mac 需要 macOS 26 及以上），是否可用取决于套餐/席位与地区 | DSH 进程内的 Node ESM 插件（`lib/`）+ 一个本机 C# host 子进程（`host/DeepDiveHost.exe`）。**Windows only**，不需要 ChatGPT，host 也不出网；**overlay** 是另一个独立的 WinForms 进程（`DeepDive.exe`），直连模型 API（见 overlay 一行） |
 | **模型** | OpenAI 的模型，设置里可选模型速度（Default / Fastest） | 不绑定模型：**DSH 当前会话用哪个模型，就是哪个模型**驱动这些工具。DeepDive 只出工具，推理归 DSH 会话里的那个模型 |
 | **录制** | 帮助页里没有录制 / 回放功能；数据声明里写明不留存视频与音频数据 | **不录屏、不回放、不产出 GIF/MP4**；`look` 只回一帧 JPEG，`wait` 只回 `changed` + `diff_percent` |
 | **呼出方式 / 悬浮条 / 边说边动 / 随时补充指令 / 随时 Stop / 你一动手它就暂停** | 快捷键唤出桌面上的小条，说一句或打一句它就开始动手；干活时可以随时插话补充；**Stop** 立刻停手；你动鼠标或打字会让它暂停 | **DeepDive Overlay**（`deepdive overlay`，[overlay.md](overlay.md)）：屏幕顶部**560×56 深玻璃胶囊 + 40 高状态药丸**（圆角 28 / 20，`#272727`，caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 麦克风钮、38 白圆停止钮）；**Ctrl+Alt+Space** 主热键（Ctrl+Space 空闲时也注册）唤出 → 打字或按 `🎙` 说话 → 每步截图 + 控件树摘要问模型，UIA / `PostMessage` 动手、自己的蓝色指针跟着动作滑（0.5.0）→ 干活时再敲一句即作为「用户补充」注入下一步 → **Esc** / **Ctrl+Alt+Q** / 「停止」按钮立刻停 → **你一动鼠标它就暂停**，手停 700 ms 再继续。可拖动记忆位置、`Ctrl+=/-/0` 缩放 0.7–1.6；走 DSH 同一份 `opencode-go` 凭据直连模型；语音是 `System.Speech` best-effort（聆听 UI 见下一行） |
