@@ -72,7 +72,7 @@ namespace DeepDive.Play
             using(var path=Look.Box(new RectangleF(0,0,Width,Height),S(18)))Region=new Region(path);
             MouseDown+=Drag;
             Caption("DeepDive",60,10,160,30,heading,Look.Text);
-            model=Caption("DeepSeek V4.1 Flash   /   Go",60,37,226,20,small,Look.Muted);
+            model=Caption("DeepSeek V4.1 Flash   /   Go",60,37,176,20,small,Look.Muted);
             var mini=ButtonAt("−",310,15,32,32,delegate{WindowState=FormWindowState.Minimized;});
             var close=ButtonAt("×",350,15,32,32,delegate{Close();});
             if(openBar!=null) {
