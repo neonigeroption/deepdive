@@ -10,6 +10,10 @@
 DSH 的四个工具（`deepdive_look` / `deepdive_act` / `deepdive_wait` / `deepdive_arm`）是**给 agent 用的编程接口**；
 overlay 是**给人用的那条路**。两者互不依赖，但共用同一份 DSH 凭据（见「配置解析」）。全部代码为本仓库原创，不含 Skydive 代码。
 
+## 0.8.0 响应与切换
+
+统一版的托盘菜单、Ctrl+G 和 /game 都能进入游戏搭档。返回悬浮条会停止代玩。新补充指令会中断旧请求，已发出的动作无法撤回。桌面截图和控件摘要并行准备，截图完成后最多等 85 毫秒获取摘要。
+
 ## 1. 窗口：Skydive 同款命令条（0.5.0）
 
 一个 600 × 136 DIP 的无边框置顶窗口（转录卡展开时 **+300 → 436 DIP**，见 §12），区域是**两个胶囊**（命令条 + 状态药丸）。所有度量都按 `DIP × dpi/96 × zoom` 计算，缩放时左上角不动、字体一起缩。
@@ -87,7 +91,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 | 3 | 请求 | `POST {baseURL}/chat/completions`，`Authorization: Bearer <key>`、`Content-Type: application/json`、有则带 `x-opencode-session`、始终带 `User-Agent: deepdive-overlay`；`max_tokens: 1200` |
 | 3b | 解析 | 取 `choices[0].message.content`（空则回退 `reasoning_content`），抽出第一个配平的 `{...}`（容忍 ``` 代码围栏） |
 | 3c | 坏回复 | 状态行显示原文，等 800 ms，追加一句「请用 JSON 回答」，继续下一步 |
-| 4 | 执行动作 | 按顺序执行；**图上坐标 → 屏幕坐标**：`screenX = rect.X + imageX * rect.Width / imageW`（Y 同理）。用到坐标的动作先让**自己的指针**滑到目标点（§4.1）；`click` 走 `VirtualClick` 三级路径（1. UIA → 2. `PostMessage` → 3. 短暂借用真实指针并立刻还原），`move` 只动 overlay 自己的指针，`scroll` / `drag` 也先试 `PostMessage`；结果串带 `[uia\|post\|real]`（§4.2）。每步的 `思考: …` 与每条 `→ <结果>` 同时写进转录（§12） |
+| 4 | 执行动作 | 把截图坐标换算到目标屏幕，移动蓝色指针后执行。点击优先 UIA，其次窗口消息，详见 §4.2。 |
 | 5 | 状态行 | 阶段符号 + `思考: …`（截 110 字）· `第 N 步` · 最后一个动作的摘要 |
 | 6 | 结束 / 容错 | `done:true` → `完成: <thought>`；40 步 → `达到步数上限`；单个动作失败**不中止**：以「动作 X 失败: …」反馈到下一步让模型改道（`focus_window` 找不到窗口时还会列出当前可见窗口，连续 3 步都有动作失败才停）；网络 / HTTP / JSON 错误 → `出错了: …` 并中止（不无限重试） |
 
@@ -114,32 +118,15 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 | 名牌 | `(24,24)` 的圆角胶囊：主题色填充、白字 11pt semibold `DeepDive`，内边距 8×3.5、白描边 0.28 α / 0.6 DIP、黑阴影 0.28 α r3 y+1.5，最宽 168 DIP |
 | 主题色 | 默认 DeepSeek `#4D6BFA`（`Tint` 结构体预留 teal 15,153,158 / pink 219,77,143 / amber 219,148,26 / sky 18,148,214） |
 | 何时出现 | 任务开始：`BeginRun` 把它放在**真实光标右下 36 DIP**（每次再开任务多偏移 +24 / +28，并夹在虚拟屏幕内）；任务中一直可见（thinking 时停在最后一个点） |
-| 怎么走 | `Point(sx, sy)`：0.145 s ease-in-out 滑到动作点；窗口左上角 = 点 − (9,9)（尖端对齐）；只动 overlay 自己的指针 |
+| 怎么走 | `Point(sx, sy)`：默认 145 ms ease-in-out 滑到动作点；窗口左上角 = 点 − (9,9)（尖端对齐）；只动 overlay 自己的指针 |
 | 何时隐藏 | 最后一次动作点之后 3.5 s，或任务结束（`done` / 停止 / 出错）之后 1.8 s；隐藏由独立 STA 线程的 15 ms 定时器执行 |
 | 首帧 | 任务开始还没坐标时先停在起始点；`--act` 无头模式默认不显示，`DEEPDIVE_TEST_CURSOR=1` 时照常显示 |
 
-### 4.2 真正独立的指针：三级路径
+### 4.2 指针和操作范围（0.8.0）
 
-`VirtualClick(sx, sy, button, count)` 依次尝试，前一级成功就不碰系统光标：
+悬浮条和游戏搭档共用 CursorCompanion。悬浮条点击先试 UI Automation，再向目标窗口发送鼠标消息。拖动和滚动也使用窗口消息。发送失败时会报错。动作日志中的 uia 和 post 标明采用的方式。窗口接受了消息，也可能忽略它。需要观察下一帧确认效果。
 
-| 级 | 做法 | 结果标记 |
-| --- | --- | --- |
-| a · UI Automation | `AutomationElement.FromPoint(sx, sy)` 取该点元素 → `InvokePattern.Invoke()` → 否则 `TogglePattern.Toggle()` → `SelectionItemPattern.Select()` → `ExpandCollapsePattern.Expand()`；Edit / Document 且有 `ValuePattern` 时 `SetFocus()`。**只处理左键单击**（`count=1`） | `uia` |
-| b · 窗口消息 | `WindowFromPoint` → `ChildWindowFromPointEx`（`CWP_SKIPINVISIBLE｜CWP_SKIPDISABLED｜CWP_SKIPTRANSPARENT`）逐层下钻到最深子窗口 → `ScreenToClient` → `PostMessage`：`WM_MOUSEMOVE` → `WM_LBUTTONDOWN/UP`（右键 / 中键对应 `R/M`）→ `WM_MOUSEMOVE`；多击第二次起用 `WM_LBUTTONDBLCLK`，`wParam` 带 `MK_LBUTTON` | `post` |
-| c · 兜底 | 只有 a、b 都不行时：记住真实光标位置 → `SetCursorPos` → `SendInput` 点击 → **`finally` 里立刻 `SetCursorPos` 还原** → `SyncSysCursor` 同步暂停判据 | `real` |
-
-其他动作：
-
-| 动作 | 首选 | 兜底 |
-| --- | --- | --- |
-| `move` | `VirtualMove`：只移动 overlay 自己的指针（`move 虚拟 (x,y)`） | — |
-| `scroll` | 有坐标点时先 `PostMessage` `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`（`wParam = (Δ×120)<<16`，`lParam` 屏幕坐标） | `MoveTo` + `ScrollBy`（真实滚轮） |
-| `drag` | `PostMessage`：down@from → 10 步 `WM_MOUSEMOVE` → up@to；成功后指针滑到 to | `DragTo`（真实指针逐帧移动） |
-| `click_text` | 命中的元素能 `Invoke/Toggle/SelectionItem/Expand` 时直接用 UIA | 否则 `VirtualClick(元素中心)`，结果串带路径 |
-| `type` / `paste` / `key` / `set_text` / `focus_window` / `launch` / `wait` | 原样（§5） | — |
-| `clipboard_get` / `list_windows` | 只读信息，不碰屏幕与指针（§14） | — |
-
-`click` 的结果串形如 `click 412,236 ×1 [uia]`，`click_text` 形如 `click_text 文件 → MenuItem 文件 @ 402,34 [uia]` —— `uia|post|real` 一眼看出走了哪一级。
+桌面模式的键盘输入仍可能作用于前台窗口。命令行 host 是另外的控制入口，启用后的鼠标动作会移动系统光标。游戏模式只向绑定的游戏窗口发输入消息。游戏可能自行移动系统指针，选杯期间还会短暂调整窗口位置。参见[游戏搭档说明](../game/README.md)。
 
 ## 5. UI Automation：看控件 + 按控件操作（0.4.0 起）
 
@@ -174,13 +161,13 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
 | type | 字段 | 行为 |
 | --- | --- | --- |
-| `click_text` | `text`（必填，包含匹配、不区分大小写）、`role?`（`button`/`edit`/`menuitem`/`tabitem`/`hyperlink`/`checkbox`/`radio`…）、`index?`（默认 `0`）、`count?` | 在前台窗口的 UIA 树里找 `Name` 包含 `text`（且 `ControlType` 匹配 `role`）的第 `index` 个元素 → 指针滑到元素中心 → 元素支持 `Invoke/Toggle/SelectionItem/Expand` 就直接用 UIA，否则走 `VirtualClick(中心)`（`uia\|post\|real` 三级，§4.2）。找不到就报一条可读错误，**列出最像的几个候选名** |
+| `click_text` | `text`（必填，包含匹配、不区分大小写）、`role?`（`button`/`edit`/`menuitem`/`tabitem`/`hyperlink`/`checkbox`/`radio`…）、`index?`（默认 `0`）、`count?` | 在前台窗口的 UIA 树里找 `Name` 包含 `text`（且 `ControlType` 匹配 `role`）的第 `index` 个元素 → 指针滑到元素中心 → 元素支持 `Invoke/Toggle/SelectionItem/Expand` 就直接用 UIA，否则走 `VirtualClick(中心)`（`uia\|post` 两种方式，§4.2）。找不到就报一条可读错误，**列出最像的几个候选名** |
 | `set_text` | `text?`（目标控件名）、`value`（必填） | 找 `Edit` / `Document` 控件（给了 `text` 就按 `Name` 匹配，没给就用 `AutomationElement.FocusedElement`）→ `ValuePattern.SetValue(value)`；不支持 ValuePattern 时退回「聚焦 + Ctrl+A + 逐字输入 `value`」 |
 | `focus_window` | `title`（必填，标题包含匹配） | `Process.GetProcesses()` + `MainWindowTitle`，或 P/Invoke `EnumWindows` 找窗口 → `ShowWindow(SW_RESTORE = 9)` → `SetForegroundWindow` → 等 120 ms |
 | `launch` | `target`（必填，如 `notepad`、`ms-settings:`、`explorer.exe`） | `Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })`；失败就退化成 Win+R：按 `win+r`，等 350 ms，输入 `target`，Enter，等 500 ms |
 | `paste` | `text`（必填） | 在 **STA 线程**上 `Clipboard.SetText(text)`，然后发 Ctrl+V |
 
-（`move` 只动 overlay 自己的指针；`click` / `scroll` / `drag` 按 §4.2 的三级路径走；`clipboard_get` / `list_windows` 是 0.6.0 的两个信息动作，见 §14；未知 `type` 照旧报错。）
+（`move` 只动 overlay 自己的指针；`click` / `scroll` / `drag` 按 §4.2 定向发送；`clipboard_get` / `list_windows` 是 0.6.0 的两个信息动作，见 §14；未知 `type` 照旧报错。）
 
 **什么时候优先用它们（而不是像素坐标）**：
 
@@ -228,7 +215,6 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 执行每个动作**之前** `CheckPause()`：读真实光标位置，与**上一次采样**相比任一分量相差 **> 4 px**，就认为用户动了鼠标 →
 状态行 `已暂停（检测到你动了鼠标）`，之后每 50 ms 轮询一次，**一直等到鼠标静止 700 ms**（或按下停止）才继续。
 判据是「用户是否在动鼠标」，不再是「光标有没有离开我们放下的位置」。
-兜底路径（§4.2 的 `real`）自己挪动真实光标时会把采样同步成新位置（`SyncSysCursor`），不会被误判成用户。
 这跟「停止」是两回事：暂停不丢任务，只是把控制权暂时让回给你。
 
 ## 8. 停止路径（都落到同一个 `volatile bool stop`）
@@ -303,7 +289,7 @@ DeepDiveOverlay.exe [--model <id>] [--hotkey ctrl+alt+space] [--max-width 1280] 
 # 只导控件树，不发一次模型请求（记事本开着的时候）
 .\overlay\bin\DeepDiveOverlay.exe --uia-dump ui.json
 
-# 不开窗、不调模型：用同一套动作路径跑一个动作数组，逐条看 ok / fail 与 [uia|post|real]
+# 不开窗、不调模型：用同一套动作路径跑一个动作数组，逐条看 ok / fail 与 [uia|post]
 .\overlay\bin\DeepDiveOverlay.exe --act actions.json
 ```
 
@@ -444,4 +430,4 @@ exe 是 `winexe`，控制台输出先 `AttachConsole(-1)` 再写 `Console.Out`�
 - **主题固定**：DeepSeek 蓝 `#4D6BFA`，不提供主题 / 皮肤切换；面板可拖动（位置记忆）并用 `Ctrl+=` / `Ctrl+-` / `Ctrl+0` 在 0.7–1.6 缩放（缩放记忆）。
 - **UIA 只读前台窗口**：摘要出自 `GetForegroundWindow` 的 `ControlView` 子树，最多 400 个 descendant、40 行 / 1600 字符；截断了就看不全（`--uia-dump` 走的是同一套摘要，也不会更长）。画布、自绘界面、游戏 UI 里没有带名字的控件，只能回到像素坐标。
 - **UIA 可能慢或抛异常**：摘要整段 try/catch，读不到就是一行 `[UI] (不可用: …)`，不会拖死循环、也不会中断这一轮。
-- **小指针不是系统光标**：它只是 overlay 自己的游标伴随窗。动作优先走 UIA 与窗口消息；UIA 模式只覆盖左键单击，右键 / 多击 / 控件与窗口消息都不接受时才短暂借用真实指针（`real`，用完立刻还原）。屏蔽 `PostMessage` 的程序会落到这一级。
+- 悬浮条使用定向窗口消息和 UI Automation。游戏和目标应用仍可能主动移动系统光标。

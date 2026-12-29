@@ -672,6 +672,35 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private readonly Queue<string> _queue = new Queue<string>();
         private volatile bool _stop;
         private volatile bool _busy;
+        private int _revision, _actionRevision, _readingControls;
+        private HttpWebRequest _inflight;
+        private void InterruptPending()
+        {
+            Interlocked.Increment(ref _revision);
+            var request=Interlocked.Exchange(ref _inflight,null);
+            if(request!=null) ThreadPool.QueueUserWorkItem(delegate {try{request.Abort();}catch{}});
+        }
+        private bool Superseded(int revision)
+        {
+            return _stop || revision!=Volatile.Read(ref _revision);
+        }
+
+        // Do not let an unresponsive accessibility provider stall capture.
+        // At most one timed-out UIA worker can remain in the background.
+        private System.Threading.Tasks.Task<string> StartControlDigest()
+        {
+            if(Interlocked.CompareExchange(ref _readingControls,1,0)!=0)return null;
+            IntPtr before=GetForegroundWindow();
+            return System.Threading.Tasks.Task.Run(delegate {
+                try
+                {
+                    string text=UiAutomation.DigestText(UiAutomation.Snapshot());
+                    return GetForegroundWindow()==before ? text : "";
+                }
+                catch {return "";}
+                finally {Interlocked.Exchange(ref _readingControls,0);}
+            });
+        }
         private int _phase = PHASE_IDLE;
         private bool _blink;
         private int _lastEscTick;
@@ -797,6 +826,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             if (p.Y < vs.Top + 60) p.Y = vs.Top + 60;
             if (p.X > vs.Right - 80) p.X = vs.Right - 80;
             if (p.Y > vs.Bottom - 80) p.Y = vs.Bottom - 80;
+            CursorCompanion.SlideMs=_cfg.ActionSpeed=="fast"?95:(_cfg.ActionSpeed=="deliberate"?235:145);
             CursorCompanion.BeginRun(p.X, p.Y);
         }
 
@@ -812,9 +842,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             CursorCompanion.Point(sx, sy);
         }
 
-        // Record a system cursor position we ourselves just created (only the
-        // pointer does not drive the system cursor), so CheckPause
-        // does not mistake it for user motion.
+        // Sample the physical pointer separately from the companion.
         private void SyncSysCursor(int x, int y)
         {
             _lastSysX = x;
@@ -1821,7 +1849,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            _stop = true;
+            _stop = true; InterruptPending();
             try { _pollTimer.Stop(); } catch { }
             try { _blinkTimer.Stop(); } catch { }
             try { _animTimer.Stop(); } catch { }
@@ -2384,7 +2412,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
 #if FUSION
             if (_player != null && !_player.IsDisposed) _player.Close();
 #endif
-            try { _stop = true; } catch { }
+            try { _stop = true; InterruptPending(); } catch { }
             try { PanicStop(); } catch { }
             try { CloseAgentCard(); } catch { }
             try { CursorCompanion.HideNow(); } catch { }
@@ -2532,9 +2560,9 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     SetStatus("正在停止…");
                     return;
                 }
-                lock (_queue) { _queue.Enqueue(text); }
+                lock (_queue) { _queue.Enqueue(text); InterruptPending(); }
                 _input.Text = "";
-                SetStatus("已补充指令，下一步生效: " + Trunc(text, 60));
+                SetStatus("正在按新指令重新看屏: " + Trunc(text, 60));
                 return;
             }
             _input.Text = "";
@@ -2562,7 +2590,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private void StopTask()
         {
             if (!_busy) return;
-            _stop = true;
+            _stop = true; InterruptPending();
             SetStatus("已停止");
             SetPhase(PHASE_IDLE);
         }
@@ -2837,6 +2865,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     if (iw < 1) iw = 1;
                     int ih = Math.Max(1, (int)Math.Round((double)rect.Height * iw / rect.Width));
 
+                    var controls=StartControlDigest();
                     byte[] jpeg;
                     using (Bitmap shot = CaptureScaled(rect, iw, ih))
                     {
@@ -2855,11 +2884,13 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                      .Append(((double)rect.Width / iw).ToString("0.##", CultureInfo.InvariantCulture))
                      .Append("）");
                     string uiText = null;
-                    try { uiText = UiAutomation.DigestText(UiAutomation.Snapshot()); }
-                    catch (Exception uex) { uiText = "[UI] (不可用: " + Trunc(uex.Message, 100) + ")"; }
+                    if(controls!=null && controls.Wait(85))uiText=controls.Result;
+                    if(_stop)break;
+                    int revision;
                     if (uiText != null && uiText.Length > 0) h.Append('\n').Append(uiText);
                     lock (_queue)
                     {
+                        revision=Volatile.Read(ref _revision);
                         while (_queue.Count > 0) h.Append("\n用户补充: ").Append(_queue.Dequeue());
                     }
                     if (note != null)
@@ -2877,8 +2908,17 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                     PruneMessages(messages);
 
                     SetStatus("思考中… 第 " + step + " 步");
-                    string content = Chat(messages, delegate(string t) { SetStatus("思考: " + Trunc(t, 110)); });
-                    if (_stop) break;
+                    string content;
+                    try
+                    {
+                        content = Chat(messages, delegate(string t){
+                            if(!Superseded(revision))SetStatus("思考: "+Trunc(t,110));
+                        },revision);
+                    }
+                    catch(Exception) { if(!Superseded(revision))throw; continue; }
+                    finally { Interlocked.Exchange(ref _inflight,null); }
+                    if (Superseded(revision)) continue;
+                    _actionRevision=revision;
 
                     string block = ExtractJsonObject(content);
                     Dictionary<string, object> reply = null;
@@ -2892,7 +2932,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                         messages.Add(TextMessage("assistant", Trunc(content == null ? "" : content, 2000)));
                         SetStatus("回复无法解析: " + Trunc(content == null ? "(空)" : content, 110));
                         note = "请用 JSON 回答（只输出一个 {\"thought\":…,\"actions\":[…],\"done\":false}）。";
-                        Thread.Sleep(800);
+                        SleepInterruptible(200);
                         continue;
                     }
 
@@ -2912,12 +2952,12 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                         for (int i = 0; i < actions.Count; i++)
                         {
                             if (_stop) break;
-                            if (count >= MAX_ACTIONS) break;
+                            if (Superseded(revision) || count >= MAX_ACTIONS) break;
                             Dictionary<string, object> act = actions[i] as Dictionary<string, object>;
                             if (act == null) continue;
                             count++;
                             CheckPause();
-                            if (_stop) break;
+                            if (Superseded(revision)) break;
                             SetPhase(PHASE_WORKING);
                             string actionType = Str(act, "type").ToLowerInvariant();
                             try
@@ -2941,6 +2981,10 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                             }
                             SetStatus(StatusLine(thought, step, last));
                         }
+                    }
+                    if(Superseded(revision)){
+                        note="用户已更新指令，上一批动作已中断，请以最新画面为准。";
+                        continue;
                     }
                     if (infoNotes.Length > 0) infoNote = infoNotes.ToString();
                     if (_stop) break;
@@ -3149,7 +3193,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         }
 
         // ---- HTTP ---------------------------------------------------------
-        private string Chat(List<object> messages, Action<string> partial)
+        private string Chat(List<object> messages, Action<string> partial,int revision)
         {
             if (_cfg.BaseUrl == null || _cfg.BaseUrl.Length == 0)
                 throw new Exception("缺少 base URL（--base-url 或 DEEPDIVE_API_BASE）");
@@ -3170,7 +3214,8 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             Exception lastError = null;
             for (int attempt = 0; attempt < 3 && resp == null; attempt++)
             {
-                if (attempt > 0) Thread.Sleep(400);
+                if(Superseded(revision))throw new OperationCanceledException();
+                if(attempt>0)for(int i=0;i<10 && !Superseded(revision);i++)Thread.Sleep(25);
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "POST";
                 req.ContentType = "application/json";
@@ -3179,17 +3224,21 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 req.Timeout = HTTP_TIMEOUT_MS;
                 req.ReadWriteTimeout = HTTP_TIMEOUT_MS;
                 req.AllowReadStreamBuffering = false;
+                req.AllowAutoRedirect=false;
                 req.Proxy = ProxyForRequest();
                 req.Headers.Set("Authorization", "Bearer " + _cfg.ApiKey);
                 if (_cfg.Session != null && _cfg.Session.Length > 0)
                     req.Headers.Set("x-opencode-session", _cfg.Session);
                 try
                 {
+                    Interlocked.Exchange(ref _inflight,req);
+                    if(Superseded(revision)){req.Abort();throw new OperationCanceledException();}
                     using (Stream s = req.GetRequestStream()) { s.Write(raw, 0, raw.Length); }
                     resp = (HttpWebResponse)req.GetResponse();
                 }
                 catch (WebException wex)
                 {
+                    if(Superseded(revision)){if(wex.Response!=null)wex.Response.Dispose();throw new OperationCanceledException();}
                     HttpWebResponse er = wex.Response as HttpWebResponse;
                     if (er == null)
                     {
@@ -3227,7 +3276,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
                 using (StreamReader sr = new StreamReader(rs, Encoding.UTF8))
                 {
                     string line;
-                    while ((line = sr.ReadLine()) != null)
+                    while (!Superseded(revision) && (line = sr.ReadLine()) != null)
                     {
                         if (line.StartsWith("data:"))
                         {
@@ -3787,7 +3836,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
         private void SleepInterruptible(int ms)
         {
             int left = ms;
-            while (left > 0 && !_stop)
+            while (left > 0 && !Superseded(_actionRevision))
             {
                 int chunk = Math.Min(50, left);
                 Thread.Sleep(chunk);

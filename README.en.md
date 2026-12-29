@@ -1,6 +1,6 @@
 # DeepDive · Skydive for DeepSeek
 
-**Version 0.8.0** · [Windows x64 download](https://github.com/neonigeroption/deepdive/raw/v0.8.0/game/bin/DeepDive.Game.exe) · [Game setup](game/README.md)
+**Version 0.8.0** · [Windows x64 download](https://github.com/neonigeroption/deepdive/releases/download/v0.8.0/DeepDive.Game.exe) · [Game setup](game/README.md)
 
 The desktop bar and the Drunken Goddess: Reflux 1.0.0 companion share a layered pointer. Press Ctrl+G to switch. Game mode uses window-scoped capture, one session per task, streamed replies and visual checks between actions. Cup navigation temporarily repositions the background game window at 1600 × 900. The game can still move the system pointer. Screen images go to the configured model. The underlying armed host can still operate the real mouse and keyboard.
 
@@ -68,7 +68,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # pick a model; 
 **New in overlay 0.5.0**:
 
 - **Skydive-look cursor companion** — a 210×64 DIP, `UpdateLayeredWindow` per-pixel transparent, click-through top-most window (`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`): custom tail-less blue pointer (DeepSeek tint `#4D6BFA`, white edge at 0.62 α, black shadow + tint glow + two soft aura ellipses) and a rounded `DeepDive` name tag; the tip sits at window `(9,9)` and aligns to the target point, gliding in 0.145 s ease-in-out; it hides 3.5 s after the last action and 1.8 s after the run ends.
-- **Truly independent pointer** — `VirtualClick` has three tiers: UIA `FromPoint` patterns `Invoke` / `Toggle` / `SelectionItem` / `Expand` (Edit / Document use `SetFocus`) → `PostMessage` mouse messages (`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`, double click uses `DBLCLK`) → a brief `SetCursorPos` + `SendInput` borrow that is restored immediately. `move` no longer touches the system cursor; `scroll` / `drag` try `PostMessage` first; the pause rule is “the user is moving the mouse → wait 700 ms of stillness”.
+- **Desktop pointer** uses UI Automation and window messages. Version 0.8.0 removed the overlay’s physical pointer fallback. An application may still move the system cursor itself.
 - **Skydive-style command bar** — 560×56 capsule (radius 28, `#272727` dark glass), caption `新任务` / `给正在跑的任务补充`, placeholder `Tell DeepDive what to do`, 17pt input, 38 round mic button, 38 white round stop button with a black rounded square, and a 40-high status pill below; top-centre 24 DIP below the work-area top, draggable with remembered position, zoomed 0.7–1.6 by `Ctrl+=` / `Ctrl+-` / `Ctrl+0` and remembered.
 - **Hotkeys** — **Ctrl+Alt+Space** is primary (Microsoft Pinyin owns Ctrl+Space); Ctrl+Space is also registered when free; `--hotkey` overrides; `Ctrl+N` clears the input; `Esc` stops a task / hides the idle bar.
 - **Robustness** — action failures come back as `动作 X 失败: …` without aborting, and three consecutive failing steps stop the run; a `focus_window` miss lists the visible window titles; `--act <file.json>` runs an action array through the same execution path (no model, no window, prints `ok:` / `fail:` per action).
@@ -95,22 +95,9 @@ Both read the same DSH credentials (`opencode-go` baseURL + API key): the overla
 Window, hotkeys, the loop protocol (the JSON the model returns), **the cursor companion and independent pointer (0.5.0)**, **voice listening / output card and transcript / Esc layering / info actions (0.6.0)**, command-bar metrics, UI Automation, action speed / custom instructions, pause and stop paths, config resolution order and limits: [docs/overlay.md](docs/overlay.md).
 The overlay code is original to this repository as well — no Skydive code (see [docs/skydive-parity.md](docs/skydive-parity.md)).
 
-## Game companion (DeepDive.Game · fused from the 6.3astra edition)
+## Game companion
 
-This repo also carries the **6.3astra (GPT-6.3 Astra / Codex) edition built for the game 《酒鬼女神的酒诡》**, fused with the DeepSeek overlay on the same DSH credentials:
-
-| from the 6.3astra edition | from the DeepSeek overlay | fused result |
-| --- | --- | --- |
-| in-window virtual pointer (`AimMarker`, 245 ms travel, blue-violet gradient + bubble) | Skydive-style cursor companion (210×64 layered, 0.145 s ease) | the pointer lives inside the target window and **does not move the system cursor** |
-| `GameWindow` (window-message input, foreground/background rebind) | `VirtualClick` (UIA → PostMessage → real input last) | both desktop and game prefer the no-hijack path |
-| `CupInput` still-frame (freeze the view, nudge the window, restore) | voice listening / output card + transcript / Esc layers | you can talk to it and read the transcript while playing |
-| `Fingerprint` (90×50 stability check) | streaming DeepSeek (`reasoning_effort=off`) | it waits while the screen is still animating |
-
-```powershell
-node bin/deepdive.mjs game
-```
-
-`game/` holds the 6.3astra sources (`*.cs` + `build.ps1`; exe in `game/bin/`); it reuses the DSH opencode-go credentials with `deepseek-v4.1-flash`. See [game/README.md](game/README.md).
+Run \`node bin/deepdive.mjs game\` or launch \`game/bin/DeepDive.Game.exe\`. Select the installed game launcher. Keep the game visible in a 1600 × 900 window, and start from the companion. The game uses your DSH OpenCode Go credentials and sends the game client image, recent conversation and question to DeepSeek V4.1 Flash. Use Esc in the panel or Ctrl+Alt+F9 to pause. The app can create UINavSettings.ini in the game's per-user configuration to disable menu cursor snapping. [Configuration and rollback](game/README.md).
 
 ## Quick start
 
@@ -197,7 +184,7 @@ Layout: `lib/` (plugin, bridge, coords, guard, pathing), `bin/deepdive.mjs` (sta
 - **No recording or playback**: no GIF/MP4, no replay.
 - **Voice is best-effort**: the overlay's 🎙 uses Windows' built-in `System.Speech` (zh-CN preferred, else the default device language); with no recogniser the status line says `本机没有可用的语音识别`. Since 0.6.0 there is a listening-state UI (`I'm all ears…` + 6 level bars + a bottom-edge glow), a snippet of ≥2 characters that holds still for 1.2 s starts the task on its own, and `--voice` starts straight into listening. The DSH tools (`look`/`act`/`wait`/`arm`) do not touch the microphone — speech can still come from DSH's own voice input.
 - **UIA reads the foreground window only**: the digest is capped at 40 lines / 1600 chars and 400 descendants, then truncated (`…（已截断）`); if UIA fails the whole section is one `[UI] (不可用: …)` line. Canvas, custom-drawn and game UIs have no named controls — pixel coordinates remain the fallback.
-- **The independent pointer has three tiers**: UIA patterns cover a plain left click only; right/multi-click or pattern-less controls fall to `PostMessage`, and when window messages are not accepted it briefly borrows the real pointer and restores it at once.
+- **Desktop pointer** uses UI Automation and window messages. Version 0.8.0 removed the overlay’s physical pointer fallback. An application may still move the system cursor itself.
 - **Fixed command-bar theme**: DeepSeek tint `#4D6BFA`, no theme/skin switch; zoom 0.7–1.6 and a draggable, remembered position.
 - **Zero third-party npm packages**, and no assemblies beyond those Windows ships.
 - **Images are downscaled** to `max_width` (1280 default); read coordinates on the image, act through `scale`.

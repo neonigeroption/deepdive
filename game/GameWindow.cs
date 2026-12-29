@@ -69,14 +69,6 @@ namespace DeepDive.Play
             SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,flags);
             SetWindowPos(Handle,new IntPtr(-2),0,0,0,0,flags);
         }
-        public void YieldAfterLaunch()
-        {
-            if(!Alive() || GetForegroundWindow()!=Handle) return;
-            ShowWindowAsync(Handle,6);
-            Thread.Sleep(400);
-            if(Alive() && IsIconic(Handle)) ShowWindowAsync(Handle,4);
-            Thread.Sleep(320);
-        }
         [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point p);
         [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
@@ -127,6 +119,14 @@ namespace DeepDive.Play
             if (!Installed) throw new FileNotFoundException("找不到这款游戏，请检查游戏文件夹。");
             if (Process.GetProcessesByName(Shipping).Length>0 || Process.GetProcessesByName(RootName).Length>0)
                 throw new InvalidOperationException("游戏已经在运行或启动中，请稍后再连。");
+            // UE can remove the per-user navigation file on a clean exit.
+            // Recreate only a missing file and only before our own launch.
+            if(!File.Exists(NavigationPath)){
+                Directory.CreateDirectory(Path.GetDirectoryName(NavigationPath));
+                using(var f=new FileStream(NavigationPath,FileMode.CreateNew,FileAccess.Write))
+                using(var w=new StreamWriter(f))w.Write(NavigationConfig);
+            }
+            if(!SeparatePointer)throw new InvalidOperationException("已有其他导航配置，已保留原文件。");
             var psi = new ProcessStartInfo(Launcher);
             psi.WorkingDirectory=Installation;
             psi.UseShellExecute=false;
@@ -170,7 +170,7 @@ namespace DeepDive.Play
             Match(expected);
             if(GetForegroundWindow()==Handle) throw new InvalidOperationException("你正在控制游戏。请回聊天框，再按继续。");
             if(!SeparatePointer || File.GetLastWriteTimeUtc(NavigationPath).Ticks>Birth)
-                throw new InvalidOperationException("独立光标配置未生效，请从 DeepDive 重新启动游戏。");
+                throw new InvalidOperationException("请先退出游戏，再用本面板的「打开游戏」启动，以加载独立指针配置。");
             RectangleSides clip;
             if(GetClipCursor(out clip) && clip.L>=expected.Left && clip.T>=expected.Top && clip.R<=expected.Right && clip.B<=expected.Bottom)
                 throw new InvalidOperationException("游戏正在限制系统鼠标，已停止。");

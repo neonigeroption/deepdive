@@ -1,6 +1,6 @@
 # DeepDive · DeepSeek 版 Skydive
 
-**0.8.0 统一版** · [下载 Windows x64 程序](https://github.com/neonigeroption/deepdive/raw/v0.8.0/game/bin/DeepDive.Game.exe) · [使用说明](game/README.md)
+**0.8.0 统一版** · [下载 Windows x64 程序](https://github.com/neonigeroption/deepdive/releases/download/v0.8.0/DeepDive.Game.exe) · [使用说明](game/README.md)
 
 双击进入游戏搭档。Ctrl+G 在游戏和桌面悬浮条之间切换。聊天支持流式回复。代玩期间复用一个窗口捕获会话，并根据画面变化调整等待时间。桌面悬浮条会发送当前屏幕，游戏模式只发送匹配的游戏画面。使用前请确认 DSH 的 OpenCode Go 凭据和额度。
 
@@ -77,7 +77,7 @@ node bin/deepdive.mjs overlay --model deepseek-v4.1-flash       # 换模型；�
 **overlay 0.5.0 新增**：
 
 - **Skydive 样式游标伴随窗** —— 210×64 DIP、`UpdateLayeredWindow` 逐像素透明的置顶点击穿透窗（`WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`）：自定义无尾蓝色指针（DeepSeek 色 `#4D6BFA`，白边 0.62 α、黑色阴影 + 主题色 glow + 两团柔光）、`DeepDive` 圆角名牌；尖端在窗口 `(9,9)`，按 `(9,9)` 对齐目标点，0.145 s ease-in-out 滑行；最后一次动作 3.5 s、任务结束 1.8 s 后隐藏。
-- **真正独立的指针** —— `VirtualClick` 三级：UI Automation `FromPoint` 的 `Invoke` / `Toggle` / `SelectionItem` / `Expand`（Edit / Document 走 `SetFocus`）→ `PostMessage` 鼠标消息（`WM_MOUSEMOVE` → down/up → `WM_MOUSEMOVE`，双击用 `DBLCLK`）→ 最后才短暂 `SetCursorPos` + `SendInput` 并立刻还原。`move` 不再碰系统光标；`scroll` / `drag` 先试 `PostMessage`；暂停判据是「用户在动鼠标 → 等 700 ms 静止」。
+- **桌面指针** 使用 UI Automation 和窗口消息。0.8.0 取消了悬浮条借用系统鼠标的路径。
 - **Skydive 同款命令条** —— 560×56 胶囊（圆角 28、`#272727` 深玻璃），caption `新任务` / `给正在跑的任务补充`，占位 `Tell DeepDive what to do`，17pt 输入、38 圆麦克风钮、38 白圆停止钮（中心黑色圆角方块），下方 40 高状态药丸；顶部居中、距工作区顶 24 DIP、可拖动记忆位置，`Ctrl+=` / `Ctrl+-` / `Ctrl+0` 缩放 0.7–1.6 并记忆。
 - **热键** —— 主热键 **Ctrl+Alt+Space**（微软拼音占用 Ctrl+Space），Ctrl+Space 空闲时同时注册；`--hotkey` 覆盖；`Ctrl+N` 清空输入；`Esc` 停任务 / 收起空闲条。
 - **健壮性** —— 动作失败反馈为 `动作 X 失败: …`（不中止），连续 3 步失败才停；`focus_window` 找不到窗口时列出当前可见窗口标题；新增 `--act <file.json>` 用同一套动作执行路径跑动作数组（不调模型、不开窗，逐条打印 `ok:` / `fail:`）。

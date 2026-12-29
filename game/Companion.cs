@@ -209,20 +209,13 @@ namespace DeepDive.Play
                         GameWindow.Configure(pick.FileName);
                     }
                 }
-                if(!File.Exists(GameWindow.NavigationPath)){
-                    Directory.CreateDirectory(Path.GetDirectoryName(GameWindow.NavigationPath));
-                    using(var f=new FileStream(GameWindow.NavigationPath,FileMode.CreateNew,FileAccess.Write))
-                    using(var w=new StreamWriter(f))w.Write(GameWindow.NavigationConfig);
-                }
-                if(!GameWindow.SeparatePointer)throw new InvalidOperationException("已有其他导航配置，已保留原文件。");
                 var area=Screen.FromControl(this).WorkingArea;
                 int w0=1600;
                 int h0=w0*9/16;
                 GameWindow.Launch(w0,h0,area.Left+S(18),area.Top+Math.Max(S(50),(area.Height-h0)/2));
                 for(int i=0;i<65 && !shutting;i++){
                     await Task.Delay(280);if(shutting)return;var g=GameWindow.Find();if(g==null)continue;
-                    await Task.Delay(1000);
-                    if(!shutting) await Task.Run(delegate{g.YieldAfterLaunch();});
+                    Notice("先在游戏里确认开场提示，再回到这里点「让 AI 玩」。",false,true);
                     break;
                 }
             }catch(Exception x){Notice(x.Message);}
