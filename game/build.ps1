@@ -14,6 +14,8 @@ $speech=Get-ChildItem -Path "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.
 if(!$speech){throw 'System.Speech is required'}
 $overlay=Join-Path $PSScriptRoot '..\overlay\DeepDiveOverlay.cs'
 $refs+=@('/define:FUSION','/main:DeepDive.Play.Startup',"/lib:$sys\WPF",("/r:"+$speech.FullName),'/r:UIAutomationClient.dll','/r:UIAutomationTypes.dll','/r:WindowsBase.dll')
+$assets=Join-Path $PSScriptRoot '..\assets'
+$refs+=@("/win32icon:$assets\DeepDive.ico","/resource:$assets\DeepDive-Play.ico,DeepDive.Play.ico")
 if($Test -or $Benchmark){
     $refs=$refs | Where-Object { $_ -notmatch '^/(out|target|main):' }
     $target=Join-Path $out 'GameChecks.exe'

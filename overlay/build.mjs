@@ -142,6 +142,7 @@ export function buildOverlay({ force = false, quiet = false } = {}) {
   const args = [
     "/nologo",
     "/target:winexe",
+    "/win32icon:" + join(here,"..","assets","DeepDive.ico"),
     "/optimize+",
     "/platform:anycpu",
     "/utf8output",

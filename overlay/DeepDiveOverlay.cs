@@ -5655,7 +5655,7 @@ clipboard_get 读当前剪贴板文本、list_windows 列当前可见窗口标�
             try
             {
                 if (_notify != null) return;
-                Icon ico = MakeIcon();
+                Icon ico = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? MakeIcon();
                 ContextMenuStrip menu = new ContextMenuStrip();
                 menu.Items.Add("DeepDive 唤醒 (" + form.HotkeyLabel + ")", null,
                     delegate(object s, EventArgs e) { try { form.ShowBar(); } catch { } });

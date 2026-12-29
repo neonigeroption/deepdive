@@ -64,6 +64,8 @@ namespace DeepDive.Play
             using(var g=Graphics.FromHwnd(IntPtr.Zero))scale=Math.Max(.85f,Math.Min(g.DpiX/96f,Math.Min(area.Height/635f,area.Width/430f)));
             width=402;height=Math.Min(682,(int)(area.Height/scale)-24);
             body=Make(14,FontStyle.Regular);small=Make(12,FontStyle.Regular);em=Make(14,FontStyle.Bold);heading=Make(19,FontStyle.Bold);
+            using(var badge=typeof(Companion).Assembly.GetManifestResourceStream("DeepDive.Play.ico"))
+                if(badge!=null) Icon=new Icon(badge,64,64);
             Font=body;Text="DeepDive · 游戏搭档";BackColor=Look.BG;ForeColor=Look.Text;KeyPreview=true;
             DoubleBuffered=true;FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
             ClientSize=new Size(S(width),S(height)); Location=new Point(area.Right-Width-S(18),area.Top+(area.Height-Height)/2);
@@ -79,8 +81,8 @@ namespace DeepDive.Play
             }
             mini.Font=close.Font=heading;mini.FillColor=close.FillColor=Look.BG;
             mini.AccessibleName="最小化";close.AccessibleName="关闭";
-            status=Caption("正在连接",34,72,205,24,em,Look.Mint);
-            detail=Caption("酒鬼女神的酒诡",181,72,103,24,small,Look.Muted);detail.TextAlign=ContentAlignment.MiddleRight;
+            status=Caption("正在连接",34,72,139,24,em,Look.Mint);
+            detail=Caption("酒鬼女神的酒诡",174,72,110,24,small,Look.Muted);detail.TextAlign=ContentAlignment.MiddleRight;
             cups=ButtonAt("自动选杯",293,71,91,27,delegate{
                 if(busy)Stop("已暂停");
                 if(!autoCups && MessageBox.Show(this,"选杯时会短暂对齐后台游戏窗口。请让鼠标暂时停稳。\n\n仅在本次运行允许游戏自动定位吗？","自动选杯",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
@@ -122,7 +124,7 @@ namespace DeepDive.Play
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-            Look.Arrow(g,R(18,18,34,34));
+            g.DrawIcon(Icon,R(16,14,39,39));
             using(var l=new Pen(Look.Line)){g.DrawLine(l,S(18),S(64),S(384),S(64));g.DrawLine(l,S(18),S(height-186),S(384),S(height-186));}
             using(var b=new SolidBrush(status==null?Look.Muted:status.ForeColor))g.FillEllipse(b,R(20,81,7,7));
             Look.Fill(g,R(18,height-94,366,52),S(15),Look.Panel);

@@ -22,6 +22,8 @@
     "host/DeepDiveHost.cs",
     "host/build.mjs",
     "host/bin/DeepDiveHost.exe",
+    "assets/DeepDive.ico",
+    "assets/DeepDive-Play.ico",
     "overlay/",
     "game/",
     "cordis.patch.yml",
